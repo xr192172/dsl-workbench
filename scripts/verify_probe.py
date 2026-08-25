@@ -62,6 +62,17 @@ with sync_playwright() as p:
     runs = int(pg.locator("#panel .dslw-flowcard >> text=/已观测/").first.inner_text().replace("已观测", "").replace("次", "").strip() or "0")
     print("[probe] runs after loop =", runs)
 
+    # —— 探针可视化投影：再运行一次，动画周期内抓取数据令牌/标签 + 埋点卡高亮 ——
+    if pg.locator('[data-probe-run]').count():
+        pg.locator('[data-probe-run]').first.click()
+        pg.wait_for_timeout(140)  # 动画窗口内(1600ms)
+        fx_dots = pg.locator("#probe-fx .dslw-fx-dot").count()
+        fx_tags = pg.locator("#probe-fx .dslw-fx-tag").count()
+        probing = pg.locator(".dslw-node.is-probing").count()
+        print(f"[probe-fx] dots={fx_dots} tags={fx_tags} probing-glow={probing}")
+        pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_fx.png")
+    pg.wait_for_timeout(1700)  # 让动画消隐，避免影响后续断言
+
     # —— 探针管理子视图 ——
     pg.click('.dslw-nav-item[data-nav="probe"]')
     pg.wait_for_timeout(400)

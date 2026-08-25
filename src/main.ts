@@ -64,6 +64,8 @@ const state = {
   // 卡片局部埋点（运行时局部探针）台账：全项目所有已埋点的总账
   probes: [] as Probe[],
   probeSeq: 0,
+  // 探针可视化投影：一次"运行观测"触发的数据流动画（令牌沿来/去向边流动 + 数据名标签），短暂展示后自动消隐
+  probeFx: null as null | { nodeId: string; input: string[]; output: string[] },
   // 视图栈：stack[0]=顶层(root)，栈顶=当前正在渲染的视图
   stack: [] as IRView[],
   // 面包屑段（供回退）
@@ -80,6 +82,7 @@ const viewport = $('#canvas-viewport')!;
 const world = $('#canvas-world') as HTMLElement;
 const nodesLayer = $('#nodes-layer')!;
 const connectionsSvg = $('#connections') as unknown as SVGSVGElement;
+const fxSvg = $('#probe-fx') as unknown as SVGSVGElement;
 const panel = $('#panel')!;
 const openSourceEditorEl = $('#srcedit') as HTMLElement;
 const srcBackdrop = $('#srcedit-backdrop') as HTMLElement;
@@ -128,6 +131,60 @@ function renderConnections() {
     });
   }
   connectionsSvg.innerHTML = defs + paths;
+}
+
+/* ================= 探针可视化投影 =================
+   一次"运行观测"把该卡的真实数据流画进沙盘：数据令牌沿它的来向/去向边流动，
+   卡两侧浮出入/出数据名标签，短暂展示后自动消隐（不留残余视觉）。 */
+function probeFxEdges(nodeId: string): { inE: IREdge[]; outE: IREdge[] } {
+  const v = currentView();
+  const byId = new Map(v.nodes.map((n) => [n.id, n]));
+  const inE: IREdge[] = [], outE: IREdge[] = [];
+  v.edges.forEach((e) => {
+    if (e.kind !== 'flow' && e.kind !== 'cross') return;
+    if (!byId.get(e.from) || !byId.get(e.to) || e.from === e.to) return;
+    if (e.to === nodeId) inE.push(e);
+    if (e.from === nodeId) outE.push(e);
+  });
+  return { inE, outE };
+}
+function renderProbeFx() {
+  const fx = state.probeFx;
+  fxSvg.setAttribute('width', String(viewW()));
+  fxSvg.setAttribute('height', String(viewH()));
+  if (!fx) { fxSvg.innerHTML = ''; return; }
+  const byId = new Map(currentView().nodes.map((n) => [n.id, n]));
+  const { inE, outE } = probeFxEdges(fx.nodeId);
+  let tokens = '';
+  // 数据令牌：入方向（来源 → 本卡）沿出边方向 = from→to；出方向（本卡 → 消费）同理，均自然方向。
+  // 用 SVG animateMotion 沿贝塞尔路径流动；分批 begin 错峰形成连续流。
+  const flow = (path: string, kind: 'in' | 'out', i: number) =>
+    `<circle class="dslw-fx-dot ${kind}" r="3.4">
+       <animateMotion dur="1.15s" repeatCount="indefinite" begin="${(i * 0.16).toFixed(2)}s" path="${path}"/>
+     </circle>`;
+  inE.forEach((e, i) => { tokens += flow(edgePath(e), 'in', i); });
+  outE.forEach((e, i) => { tokens += flow(edgePath(e), 'out', i); });
+  // 数据名标签：浮在卡两侧（左 入 / 右 出），循环周期内脉动强调
+  const n = byId.get(fx.nodeId);
+  let labels = '';
+  if (n) {
+    const cx = n.x + Math.min(n.w, 240) / 2;
+    const cy = n.y + (state.heights.get(n.id) ?? n.h) / 2;
+    if (fx.input.length) labels += `<text class="dslw-fx-tag in" x="${cx - 16}" y="${cy}" text-anchor="end"><tspan class="s">入</tspan> ${esc(fx.input.join('、'))}</text>`;
+    if (fx.output.length) labels += `<text class="dslw-fx-tag out" x="${cx + 16}" y="${cy}"><tspan class="s">出</tspan> ${esc(fx.output.join('、'))}</text>`;
+  }
+  fxSvg.innerHTML = tokens + labels;
+}
+function playProbeFx(nodeId: string, input: string[], output: string[]) {
+  state.probeFx = { nodeId, input, output };
+  renderProbeFx();
+  // 高亮埋点卡，并在一个动画周期后整体消隐（不留残余）
+  nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${nodeId}"]`)?.classList.add('is-probing');
+  window.setTimeout(() => {
+    state.probeFx = null;
+    renderProbeFx();
+    nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${nodeId}"]`)?.classList.remove('is-probing');
+  }, 1600);
 }
 
 /* ================= 节点角色→图标 ================= */
@@ -375,6 +432,7 @@ function runProbe(probeId: string) {
   if (state.selectedId === probe.nodeId) renderPanel();
   renderSubviewInto();
   updateSideBadges();
+  playProbeFx(probe.nodeId, input, output); // 探针可视化投影：令牌沿数据流边流动 + 数据名标签
   toast(`探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}` + (evNote ? ` | ${evNote}` : ''), 'activity');
 }
 // 一键收尾残留：批量拔除所有超阈值未拔的探针

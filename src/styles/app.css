@@ -264,6 +264,32 @@ button { font-family: inherit; }
 @keyframes dslw-flow { to { stroke-dashoffset: -28; } }
 .dslw-connections marker path { fill: currentColor; }
 .dslw-connections .arrowhead-anim { animation: dslw-marker-pulse 2.4s ease-in-out infinite; }
+
+/* 探针可视化投影：数据令牌流层 + 卡两侧数据名标签 + 埋点卡脉动高亮 */
+.dslw-probe-fx {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 2; overflow: visible;
+}
+.dslw-fx-dot.in { fill: var(--dslw-info); }
+.dslw-fx-dot.out { fill: var(--dslw-brand); }
+.dslw-fx-tag {
+  font: 600 12px var(--dslw-font-mono, monospace);
+  fill: var(--dslw-foreground); paint-order: stroke;
+  stroke: var(--dslw-canvas-bg, #fff); stroke-width: 4px; stroke-linejoin: round;
+  animation: dslw-fx-tag-pulse 1.15s ease-in-out infinite;
+}
+.dslw-fx-tag .s { font-size: 10px; fill: var(--dslw-muted-foreground); }
+.dslw-fx-tag.in .s { fill: var(--dslw-info); }
+.dslw-fx-tag.out .s { fill: var(--dslw-brand); }
+@keyframes dslw-fx-tag-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+.dslw-node.is-probing { box-shadow: 0 0 0 3px var(--dslw-brand), var(--dslw-shadow); animation: dslw-probe-glow 1.15s ease-in-out infinite; }
+@keyframes dslw-probe-glow {
+  0%, 100% { box-shadow: 0 0 0 2px transparent, var(--dslw-shadow); }
+  50% { box-shadow: 0 0 0 3px var(--dslw-brand), 0 0 18px var(--dslw-brand); }
+}
 @keyframes dslw-marker-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
 
 .dslw-node {
