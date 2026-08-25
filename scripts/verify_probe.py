@@ -1,0 +1,90 @@
+"""验证：卡片埋探针 → 运行观测 → 残留自检 + 端口形状标签 + 探针管理子视图"""
+from playwright.sync_api import sync_playwright
+
+URL = "http://localhost:8931/"
+with sync_playwright() as p:
+    b = p.chromium.launch(headless=True)
+    pg = b.new_page(viewport={"width": 1500, "height": 950})
+    pg.goto(URL)
+    pg.wait_for_load_state("networkidle")
+    pg.wait_for_timeout(900)
+
+    # —— 端口形状标签：逐一下钻容器，找带 shapes(subview 明细节点) 的那个 ——
+    #    真实数据里只有「ContextComposition(最终上下文组装)」的子节点带 shapes
+    n_drills = pg.locator(".dslw-node-drill").count()
+    shape_found = False
+    for i in range(n_drills):
+        pg.locator(".dslw-node-drill").nth(i).click()
+        pg.wait_for_timeout(400)
+        sc = pg.locator(".dslw-node-shape")
+        if sc.count() > 0:
+            shape_found = True
+            in_ok = pg.locator(".dslw-node-shape.in").count() > 0
+            out_ok = pg.locator(".dslw-node-shape.out").count() > 0
+            samples = [sc.nth(k).inner_text() for k in range(min(sc.count(), 4))]
+            print(f"[shape] drills={n_drills} found@drill#{i} tags={sc.count()} in={in_ok} out={out_ok}")
+            print("        samples:", samples)
+            pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_shapes_drill.png")
+            break
+        pg.click(".dslw-bc-project")
+        pg.wait_for_timeout(300)
+    if not shape_found:
+        print("!! [shape] no drill container exposes shape tags")
+
+    # —— 卡片选点·局部埋点 ——
+    pg.click(".dslw-bc-project")
+    pg.wait_for_timeout(300)
+    card = pg.locator(".dslw-node").nth(3)
+    card.click()
+    pg.wait_for_timeout(400)
+    tog = pg.locator(".dslw-node-probe-btn").count()
+    print("[probe] selected-card toggle buttons =", tog)
+    if tog == 0:
+        print("!! no probe toggle on selected card"); raise SystemExit
+    pg.locator(".dslw-node-probe-btn").click()
+    pg.wait_for_timeout(500)
+    badge = pg.locator(".dslw-node-probe-badge").count()
+    print("[probe] badge after埋 =", badge)
+
+    # 面板里应出现探针控制块 + 运行观测按钮
+    panel_probe = pg.locator("#panel .dslw-flowcard >> text=局部探针").count()
+    run_btn_panel = pg.locator('#panel [data-probe-run]').count()
+    print(f"[probe] panel-probe-block={panel_probe} run-btn(panel)={run_btn_panel}")
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_embeded.png")
+
+    # 运行观测 4 次 → 超阈值触发残留
+    for _ in range(4):
+        if pg.locator('[data-probe-run]').count():
+            pg.locator('[data-probe-run]').first.click()
+            pg.wait_for_timeout(350)
+        else:
+            break
+    runs = int(pg.locator("#panel .dslw-flowcard >> text=/已观测/").first.inner_text().replace("已观测", "").replace("次", "").strip() or "0")
+    print("[probe] runs after loop =", runs)
+
+    # —— 探针管理子视图 ——
+    pg.click('.dslw-nav-item[data-nav="probe"]')
+    pg.wait_for_timeout(400)
+    n_probe_cards = pg.locator("#subview [data-probe-run]").count()  # 每卡一个「运行观测」按钮
+    stat_txt = pg.locator("#subview .dslw-sv-stats").inner_text().strip()
+    residual_badge = pg.locator("#subview >> text=残留").count()
+    print("[probe-view] probe cards =", n_probe_cards)
+    print("[probe-view] stats =", stat_txt)
+    print("[probe-view] residual marks =", residual_badge)
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_probeview.png")
+
+    # —— 问题清单应包含「残留探针」 ——
+    pg.click('.dslw-nav-item[data-nav="issues"]')
+    pg.wait_for_timeout(400)
+    resid_issue = pg.locator("#subview >> text=/残留探针|仍未拔除/").count()
+    print("[issues] residual issue count =", resid_issue)
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_issues.png")
+
+    # —— 同步记录有埋/拔/观测事件 ——
+    pg.click('.dslw-nav-item[data-nav="sync"]')
+    pg.wait_for_timeout(300)
+    sync_entries = pg.locator("#subview .dslw-sv-sync").count()
+    print("[sync] entries =", sync_entries)
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_sync.png")
+
+    print("done")

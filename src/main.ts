@@ -17,6 +17,8 @@ import {
   renderSubview, countNodes, issuesCount,
 } from './views';
 import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './views';
+import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
+import type { Probe } from './probe';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -59,6 +61,9 @@ const state = {
   // 版本栈 + 同步日志（子视图的真实数据源，事件驱动累积）
   versions: [] as VersionEntry[],
   log: [] as SyncEntry[],
+  // 卡片局部埋点（运行时局部探针）台账：全项目所有已埋点的总账
+  probes: [] as Probe[],
+  probeSeq: 0,
   // 视图栈：stack[0]=顶层(root)，栈顶=当前正在渲染的视图
   stack: [] as IRView[],
   // 面包屑段（供回退）
@@ -217,6 +222,7 @@ function subviewCtx(): SubViewContext {
     sourceOverrides: state.sourceOverrides,
     versions: state.versions,
     log: state.log,
+    probes: state.probes,
   };
 }
 function overrideChanges(): string[] {
@@ -272,11 +278,74 @@ function renderSubviewInto() {
   });
 }
 function updateSideBadges() {
-  const count = issuesCount(state.project.root);
+  const count = issuesCount(state.project.root, state.probes);
   const countEl = $('#side-issue-count');
   if (countEl) countEl.textContent = String(count);
   const verEl = $('.dslw-nav-item[data-nav="history"] .dslw-nav-badge-num');
   if (verEl) verEl.textContent = String(state.versions.length);
+  const probeEl = $('.dslw-nav-item[data-nav="probe"] .dslw-nav-badge-num');
+  if (probeEl) probeEl.textContent = String(state.probes.length);
+}
+
+/* ================= 卡片局部埋点（运行时局部探针） ================= */
+function probeOf(nodeId: string): Probe | undefined {
+  return state.probes.find((p) => p.nodeId === nodeId);
+}
+function toggleProbe(nodeId: string) {
+  const n = currentView().nodes.find((x) => x.id === nodeId);
+  if (!n) return;
+  const exist = probeOf(nodeId);
+  if (exist) {
+    state.probes = state.probes.filter((p) => p.id !== exist.id);
+    pushLog('probe-remove', `拔除探针：${exist.nodeLabel}（已观测 ${exist.runs} 次）`);
+    toast(`已拔除探针 · ${n.label}`, 'eye-off');
+  } else {
+    const probe: Probe = {
+      id: `pr${++state.probeSeq}`, nodeId, nodeLabel: n.label,
+      viewId: currentView().id, addedAt: Date.now(), addedAtStr: fmtTime(Date.now()),
+      addedBy: 'user', runs: 0,
+    };
+    state.probes.push(probe);
+    pushLog('probe-add', `埋设探针：${n.label} · 只观测它的数据流`);
+    toast(`已埋探针 · ${n.label}`, 'scan');
+  }
+  renderNodes();
+  renderConnections(); // 卡片重渲染后连线高亮还在（selectedId 保留）
+  if (state.selectedId === nodeId) renderPanel();
+  renderSubviewInto();
+  updateSideBadges();
+}
+// 模拟一次"运行观测"：给出该卡消费/产出的数据名（演示；真实探针接 design-canvas events）
+function runProbe(probeId: string) {
+  const probe = state.probes.find((p) => p.id === probeId);
+  if (!probe) return;
+  const view = (state.stack.find((v) => v.id === probe.viewId) || currentView());
+  const flow = view.edges.filter((e) => e.kind === 'flow' || e.kind === 'cross');
+  const byId = new Map(view.nodes.map((x) => [x.id, x]));
+  const input = flow.filter((e) => e.to === probe.nodeId)
+    .map((e) => byId.get(e.from)?.label || e.from)
+    .filter((v, i, a) => a.indexOf(v) === i);
+  const output = flow.filter((e) => e.from === probe.nodeId)
+    .map((e) => byId.get(e.to)?.label || e.to)
+    .filter((v, i, a) => a.indexOf(v) === i);
+  probe.runs += 1;
+  probe.observed = { input, output };
+  pushLog(isResidual(probe) ? 'probe-residual' : 'probe-run',
+    `${probe.nodeLabel}：第 ${probe.runs} 次观测 · 入 ${input.length} 出 ${output.length}${isResidual(probe) ? '（已超阈，疑似忘拔）' : ''}`);
+  renderNodes();
+  if (state.selectedId === probe.nodeId) renderPanel();
+  renderSubviewInto();
+  updateSideBadges();
+  toast(`探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}`, 'activity');
+}
+function removeProbe(probeId: string) {
+  const p = state.probes.find((x) => x.id === probeId);
+  if (!p) return;
+  state.probes = state.probes.filter((x) => x.id !== probeId);
+  pushLog('probe-remove', `拔除探针：${p.nodeLabel}（已观测 ${p.runs} 次）`);
+  renderSubviewInto();
+  renderNodes();
+  updateSideBadges();
 }
 
 /* ================= 沙盘节点 ================= */
@@ -302,15 +371,30 @@ function nodeHtml(n: IRNode): string {
         ${cons.length ? `<span class="dslw-node-con${danglingCons.length ? ' dslw-node-con-invalid' : ''}" data-src-open="${n.id}" title="点我编辑来源 · ${cons.map((c) => c.label).join('、')}${danglingCons.length ? '（含悬空来源）' : ''}"><i data-lucide="log-in"></i>${cons.length} 来源</span>` : ''}
       </div>`
     : '';
+  // ① 端口形状标签：static 契约信息，提炼 shapes 的字段名（in/out）
+  const sh = shapeLabel(n.shapes);
+  const shapeTag = (sh.in || sh.out)
+    ? `<div class="dslw-node-shapes">${sh.in ? `<span class="dslw-node-shape in" title="输入形状"><i data-lucide="arrow-down-right"></i>${esc(sh.in)}</span>` : ''}${sh.out ? `<span class="dslw-node-shape out" title="输出形状"><i data-lucide="arrow-up-right"></i>${esc(sh.out)}</span>` : ''}</div>`
+    : '';
+  // ② 局部埋点：有探针的卡显示被动徽标；选中卡显示可操作的 埋/拔 动作（卡片选点埋点）
+  const probe = probeOf(n.id);
+  const probeBadge = probe
+    ? `<span class="dslw-node-probe-badge ${probe.runs >= RESIDUAL_THRESHOLD ? 'residual' : ''}" title="${probe.runs >= RESIDUAL_THRESHOLD ? '残留探针：已超阈值未拔除，疑忘拔' : `已观测 ${probe.runs} 次`}"><i data-lucide="${probe.runs >= RESIDUAL_THRESHOLD ? 'alert-triangle' : 'eye'}"></i>${probe.runs} 次</span>`
+    : '';
+  const probeAction = n.id === state.selectedId
+    ? `<button class="dslw-node-probe-btn ${probe ? 'on' : ''}" data-probe-toggle="${n.id}" title="${probe ? '拔除探针' : '埋设局部探针，只观测该节点数据流'}"><i data-lucide="${probe ? 'eye-off' : 'scan'}"></i>${probe ? '拔探针' : '埋探针'}</button>`
+    : '';
   return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}>
     ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
+    ${probeBadge}
     <div class="dslw-node-status"><span class="dslw-status-dot ${statusKindOf[n.status]}"></span><span class="dslw-status-text ${statusKindOf[n.status]}${n.status === 'focus' ? ' focus-text' : ''}">${n.statusText}</span></div>
     <div class="dslw-node-title-row"><div class="dslw-node-icon"><i data-lucide="${iconFor(n)}"></i></div><div class="dslw-node-name">${esc(n.label)}</div></div>
     <div class="dslw-node-desc"><span class="dslw-node-role">${esc(n.role)}</span>${esc(n.panel?.subtitle || n.statusText)}</div>
     ${flowChips}
-    <div class="dslw-node-footer">${drill}</div>
+    ${shapeTag}
+    <div class="dslw-node-footer">${drill}${probeAction}</div>
   </div>`;
 }
 function renderNodes() {
@@ -484,6 +568,19 @@ function renderPanel() {
         ${consP.length ? consP.map((c) => `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${esc(c.label)}</span><span class="dslw-flowcard-via">${esc(c.via)}</span></div>`).join('') : `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">暂无来源 · 开编辑从注册表接线</span></div>`}
       </div>`
     : '';
+  // 局部埋点控制块：埋/拔 + 运行观测（模拟），含上一次观测的数据名明细
+  const probe = probeOf(n.id);
+  const probeBlock = `<div class="dslw-flowcard" style="border-left-color:var(--dslw-warning)">
+    <div class="dslw-flowcard-t"><i data-lucide="activity"></i>局部探针
+      <button class="dslw-flowcard-edit" data-probe-toggle="${n.id}">${probe ? '拔除探针' : '埋设探针'}</button>
+      ${probe ? `<button class="dslw-flowcard-edit" data-probe-run="${probe.id}"><i data-lucide="play"></i>运行观测</button>` : ''}
+    </div>
+    ${probe
+      ? `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">已观测 <b style="color:var(--dslw-warning-text)">${probe.runs}</b> 次</span><span class="dslw-flowcard-via">${probe.runs >= RESIDUAL_THRESHOLD ? '⚠ 疑似忘拔' : '正常'}</span></div>`
+      + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">入：${probe.observed?.input.join('、') || '—'}</span></div>`
+      + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">出：${probe.observed?.output.join('、') || '—'}</span></div>`
+      : `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">只观测这一张卡的入/出数据名，不影响其它卡片</span></div>`}
+  </div>`;
   const tabOrder: PanelTab[] = ['issues', 'params', 'code', 'io'];
   const has = (t: PanelTab) =>
     t === 'issues' ? (p.issues?.length ?? 0) > 0
@@ -515,6 +612,7 @@ function renderPanel() {
         ${p.explain.why ? `<div class="dslw-explain-title">为什么需要它？</div><div class="dslw-explain-body">${esc(p.explain.why)}</div>` : ''}
       </div>` : ''}
       ${flowBlock}
+      ${probeBlock}
       ${n.children ? `<div class="dslw-panel-drill"><i data-lucide="chevrons-down"></i>内含子图 <b>${n.children.nodes.length}</b> 个节点，可双击节点或点击沙盘上的展开按钮下钻</div>` : ''}
     </div>
     <div class="dslw-tabs no-scrollbar">${tabsHtml}</div>
@@ -872,6 +970,15 @@ function bindStatic() {
     if (state.selectedId !== nodeId) selectNode(nodeId, { suppressToast: true });
     openSourceEditor(nodeId);
   });
+  // 局部埋点：埋/拔（卡片与面板共用 data-probe-toggle）+ 运行观测 + 台账里拔除
+  document.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-toggle]');
+    const r = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-run]');
+    const rm = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-remove]');
+    if (t) { e.stopPropagation(); toggleProbe(t.dataset.probeToggle!); }
+    else if (r) { e.stopPropagation(); runProbe(r.dataset.probeRun!); }
+    else if (rm) { e.stopPropagation(); removeProbe(rm.dataset.probeRemove!); }
+  });
   srcBackdrop.addEventListener('click', closeSourceEditor);
 
   document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
@@ -896,6 +1003,22 @@ function bindStatic() {
 
 /* ================= 沙盘交互 ================= */
 nodesLayer.addEventListener('pointerdown', (e) => {
+  // 卡片上的「埋/拔探针」动作直接处理，避免 selectNode 重建 DOM 使 click 落空
+  const probeBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-toggle]');
+  if (probeBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleProbe(probeBtn.dataset.probeToggle!);
+    return;
+  }
+  // 卡片上的「展开子图」按钮同样处理：避免 selectNode 重建 DOM 使 click 落空
+  const drillBtn = (e.target as HTMLElement).closest<HTMLElement>('.dslw-node-drill');
+  if (drillBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    drill(drillBtn.dataset.drill!);
+    return;
+  }
   const nodeEl = (e.target as HTMLElement).closest<HTMLElement>('.dslw-node');
   if (!nodeEl) return;
   const id = nodeEl.dataset.id!;

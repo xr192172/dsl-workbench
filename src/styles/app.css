@@ -1031,3 +1031,59 @@ button { font-family: inherit; }
 @media (max-width: 920px) {
   .dslw-subview { grid-column: 1; }
 }
+
+/* ============================================================
+   卡片局部埋点（运行时局部探针） + 端口形状标签
+   ============================================================ */
+/* ① 端口形状标签：static 契约信息 */
+.dslw-node-shapes {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 8px;
+}
+.dslw-node-shape {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
+  font-size: 10px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  font-family: var(--dslw-font-mono); color: var(--dslw-muted-foreground);
+  background: var(--dslw-muted); border: 1px solid var(--dslw-border); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.dslw-node-shape svg { width: 11px; height: 11px; flex-shrink: 0; }
+.dslw-node-shape.in { border-left: 3px solid var(--dslw-info); }
+.dslw-node-shape.out { border-left: 3px solid var(--dslw-brand); }
+
+/* ② 探针：被动徽标（有探针的卡） + 主动动作（选中卡的埋/拔） */
+.dslw-node-probe-badge {
+  position: absolute; top: 8px; right: 8px; z-index: 5;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 600; padding: 2px 6px; border-radius: 999px;
+  background: var(--dslw-success-subtle, #f0fdf4); color: var(--dslw-success-text, #15803d);
+  border: 1px solid var(--dslw-success-border, #bbf7d0); font-family: var(--dslw-font-mono);
+}
+.dslw-node-probe-badge.residual {
+  background: var(--dslw-warning-subtle, #fffbeb); color: var(--dslw-warning-text, #b45309);
+  border-color: var(--dslw-warning-border, #fde68a);
+}
+.dslw-node-probe-badge svg { width: 11px; height: 11px; }
+.dslw-node-probe-btn {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: auto;
+  font-size: 10.5px; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  background: var(--dslw-muted); color: var(--dslw-muted-foreground);
+  border: 1px solid var(--dslw-border); font-family: var(--dslw-font-sans);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.dslw-node-probe-btn:hover { background: var(--dslw-warning-subtle); color: var(--dslw-warning-text); }
+.dslw-node-probe-btn.on { background: var(--dslw-warning-subtle); color: var(--dslw-warning-text); border-color: var(--dslw-warning-border); }
+.dslw-node-probe-btn svg { width: 12px; height: 12px; }
+
+/* 探针管理子视图 */
+.dslw-probe-lead {
+  font-size: 12.5px; color: var(--dslw-muted-foreground); line-height: 1.7;
+  background: #fff; border: 1px solid var(--dslw-border); border-radius: 10px; padding: 12px 14px; margin-top: 10px;
+}
+.dslw-probe-lead b { color: var(--dslw-brand); }
+.dslw-sv-issue .dslw-probe-acts { display: flex; gap: 8px; margin-top: 10px; }
+
+/* 同步记录：探针事件边色 */
+.dslw-sv-sync[data-kind="probe-add"] { border-left: 3px solid var(--dslw-warning); }
+.dslw-sv-sync[data-kind="probe-run"] { border-left: 3px solid var(--dslw-info); }
+.dslw-sv-sync[data-kind="probe-remove"] { border-left: 3px solid var(--dslw-success); }
+.dslw-sv-sync[data-kind="probe-residual"] { border-left: 3px solid var(--dslw-destructive); }

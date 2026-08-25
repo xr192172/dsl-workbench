@@ -6,8 +6,10 @@
 import type { IRView } from './ir/types';
 import type { Registry, RegistryIssue, Consumer } from './registry';
 import { buildRegistry } from './registry';
+import type { Probe } from './probe';
+import { isResidual, RESIDUAL_THRESHOLD } from './probe';
 
-export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync';
+export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe';
 
 export interface VersionEntry {
   name: string;          // v1 / v2 ...
@@ -23,7 +25,7 @@ export interface SyncEntry {
   id: string;
   time: string;
   ts: number;
-  kind: 'finalize' | 'ai' | 'source-add' | 'source-remove' | 'source-reset' | 'issue' | 'data';
+  kind: 'finalize' | 'ai' | 'source-add' | 'source-remove' | 'source-reset' | 'issue' | 'data' | 'probe-add' | 'probe-run' | 'probe-remove' | 'probe-residual';
   icon: string;
   text: string;
 }
@@ -35,6 +37,7 @@ export interface SubViewContext {
   sourceOverrides: Map<string, Consumer[]>;
   versions: VersionEntry[];
   log: SyncEntry[];
+  probes: Probe[];       // 卡片局部埋点台账
 }
 
 /* ================= 工具 ================= */
@@ -64,7 +67,7 @@ export function countNodes(root: IRView): number {
 
 /* ================= 问题清单 ================= */
 interface AggIssue { tag: string; tagCls: string; title: string; desc: string; node?: string; severe: boolean }
-function collectIssues(root: IRView): AggIssue[] {
+function collectIssues(root: IRView, probes: Probe[] = []): AggIssue[] {
   const out: AggIssue[] = [];
   allViews(root).forEach(({ view }) => {
     // 注册表校验问题（悬空 / 重名 / 无产出者）
@@ -80,10 +83,17 @@ function collectIssues(root: IRView): AggIssue[] {
       }));
     });
   });
+  // 残留探针（疑似 LLM 忘拔）：呼应"只报告偏差、不自动改"
+  probes.filter(isResidual).forEach((p) => out.push({
+    tag: '残留探针', tagCls: 'dslw-badge-warn',
+    title: `探针「${p.nodeLabel}」已观测 ${p.runs} 次仍未拔除`,
+    desc: `超过 ${RESIDUAL_THRESHOLD} 次运行阈值，疑似埋点被遗忘。到「探针管理」批量收尾，或标记 one-shot 用完即拔。`,
+    node: p.nodeLabel, severe: false,
+  }));
   return out;
 }
-export function issuesCount(root: IRView): number {
-  return collectIssues(root).length;
+export function issuesCount(root: IRView, probes: Probe[] = []): number {
+  return collectIssues(root, probes).length;
 }
 
 /* ================= 版本历史 ================= */
@@ -152,7 +162,12 @@ function syncIcon(k: SyncEntry['kind']): string {
     : k === 'source-add' ? 'plug-zap'
     : k === 'source-remove' ? 'unplug'
     : k === 'source-reset' ? 'rotate-ccw'
-    : k === 'data' ? 'database' : 'message-square';
+    : k === 'data' ? 'database'
+    : k === 'probe-add' ? 'scan'
+    : k === 'probe-run' ? 'activity'
+    : k === 'probe-remove' ? 'eye-off'
+    : k === 'probe-residual' ? 'alert-triangle'
+    : 'message-square';
 }
 export function syncHtmlAll(ctx: SubViewContext): string {
   if (!ctx.log.length) return `<div class="dslw-empty">暂无同步记录 —— 接线来源、定稿同步、切换数据源都会记录在这里</div>`;
@@ -167,9 +182,10 @@ export function syncHtmlAll(ctx: SubViewContext): string {
 /* ================= 头部 + 面板（积木层只负责数据，不碰导航切换） ================= */
 export const subViewMeta: Record<Exclude<SubViewTab, 'sandbox'>, { title: string; icon: string; hint: string; tab: string }> = {
   history: { title: '版本历史', icon: 'history', hint: '定稿同步会产生新版本；当前项目基于真实 DSL 快照', tab: 'history' },
-  issues: { title: '问题清单', icon: 'alert-circle', hint: '注册表两规则校验 + 节点注记，跨全部子图层聚合', tab: 'issues' },
+  issues: { title: '问题清单', icon: 'alert-circle', hint: '注册表两规则校验 + 节点注记 + 残留探针，跨全部子图层聚合', tab: 'issues' },
   source: { title: 'DSL 源码', icon: 'code-2', hint: '展示当前视图归一化（normalize）后的 IR 快照', tab: 'source' },
-  sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
+  sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 探针埋拔 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
+  probe: { title: '探针管理', icon: 'scan', hint: '全项目埋点总台账：埋 → 运行观测 → 拔除/残留自检（LLM 忘拔的兜底底账）', tab: 'probe' },
 };
 export function headerHtml(tab: Exclude<SubViewTab, 'sandbox'>, ctx: SubViewContext): string {
   const meta = subViewMeta[tab];
@@ -186,7 +202,7 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
   let body = '';
   if (tab === 'history') body = historyHtmlAll(ctx);
   else if (tab === 'issues') {
-    const list = collectIssues(ctx.view);
+    const list = collectIssues(ctx.view, ctx.probes);
     body = list.length
       ? `<div class="dslw-sv-count">共 <b>${list.length}</b> 项待处理</div>` + list.map((i) => `
         <div class="dslw-sv-issue ${i.severe ? 'severe' : ''}">
@@ -197,6 +213,39 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
       : `<div class="dslw-empty">✓ 未发现结构问题 —— 注册表两条规则校验通过，无节点注记</div>`;
   }
   else if (tab === 'source') body = sourceHtmlAll(ctx);
+  else if (tab === 'probe') body = probeHtmlAll(ctx);
   else body = syncHtmlAll(ctx);
   return `${headerHtml(tab as Exclude<SubViewTab, 'sandbox'>, ctx)}<div class="dslw-sv-body">${body}</div>`;
+}
+
+/* ================= 探针管理（卡片局部埋点台账） ================= */
+function probeHtmlAll(ctx: SubViewContext): string {
+  if (!ctx.probes.length) return `<div class="dslw-empty">还没有埋任何探针。</div>
+    <div class="dslw-probe-lead">在沙盘上<b>点选一张功能卡</b> → 卡上出现「埋探针」按钮，或进右侧面板挂局部探针。埋点只观测这一张卡的入/出数据名，超 ${RESIDUAL_THRESHOLD} 次运行未拔会进问题清单提醒收尾。</div>`;
+  const residuals = ctx.probes.filter(isResidual);
+  const stats = `<div class="dslw-sv-stats">
+    <div class="dslw-sv-stat"><b>${ctx.probes.length}</b>探针</div>
+    <div class="dslw-sv-stat"><b>${residuals.length}</b>待拔除</div>
+    <div class="dslw-sv-stat"><b>${ctx.probes.reduce((s, p) => s + p.runs, 0)}</b>总观测</div>
+  </div>`;
+  const rows = ctx.probes.map((probe) => {
+    const residual = isResidual(probe);
+    const obs = probe.observed
+      ? `<div class="dslw-sv-idesc">入：${probe.observed.input.join('、') || '—'}　出：${probe.observed.output.join('、') || '—'}</div>`
+      : `<div class="dslw-sv-idesc">尚未运行观测 —— 点「运行观测」看这一张卡的数据名流量</div>`;
+    return `<div class="dslw-sv-issue ${residual ? 'severe' : ''}" style="${residual ? 'border-left-color:var(--dslw-warning);' : ''}">
+      <div class="dslw-sv-ihead">
+        <span class="dslw-badge ${residual ? 'dslw-badge-warn' : 'dslw-badge-dark'}">${residual ? '残留 · 待拔' : '运行中'}</span>
+        <span class="dslw-sv-inode">${esc(probe.nodeLabel)}</span>
+        <span class="dslw-sv-ititle" style="margin-left:auto;font-weight:400;font-size:11px;color:var(--dslw-muted-foreground)">${probe.addedBy === 'llm' ? 'AI 埋设' : '手动埋设'} · ${esc(probe.addedAtStr)}</span>
+      </div>
+      <div class="dslw-sv-ititle">观测 <b style="color:${residual ? 'var(--dslw-warning-text)' : 'var(--dslw-brand)'}">${probe.runs}</b> 次${residual ? '<span style="color:var(--dslw-warning-text)">（超阈值，疑似忘拔）</span>' : ''}</div>
+      ${obs}
+      <div class="dslw-probe-acts">
+        <button class="dslw-sv-btn" data-probe-run="${probe.id}"><i data-lucide="play"></i>运行观测</button>
+        <button class="dslw-sv-btn" data-probe-remove="${probe.id}"><i data-lucide="eye-off"></i>拔除</button>
+      </div>
+    </div>`;
+  }).join('');
+  return stats + rows;
 }
