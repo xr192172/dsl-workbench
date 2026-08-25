@@ -46,6 +46,7 @@ const state = {
   // V2 · 来源语义编辑：语义层改来源（不碰连线），本地覆盖 DSL 解析结果
   sourceOverrides: new Map<string, Consumer[]>(),
   srcEditOpen: false,
+  srcEditNode: '',
   pos: new Map<string, { x: number; y: number }>(),
   heights: new Map<string, number>(),
   project: sources[0].project,
@@ -66,6 +67,8 @@ const world = $('#canvas-world') as HTMLElement;
 const nodesLayer = $('#nodes-layer')!;
 const connectionsSvg = $('#connections') as unknown as SVGSVGElement;
 const panel = $('#panel')!;
+const openSourceEditorEl = $('#srcedit') as HTMLElement;
+const srcBackdrop = $('#srcedit-backdrop') as HTMLElement;
 
 /* ================= 当前视图 ================= */
 function currentView(): IRView {
@@ -130,13 +133,45 @@ function consumersOf(n: IRNode) { return state.reg ? inSources(state.reg, n.id) 
 function effectiveSources(n: IRNode): Consumer[] {
   return state.sourceOverrides.get(n.id) ?? consumersOf(n);
 }
-// 谁在消费"我"（埋点出边；以有效来源为准）
-function fedByMe(n: IRNode): IRNode[] {
-  return currentView().nodes.filter((x) => x.id !== n.id && effectiveSources(x).some((s) => s.id === n.id));
-}
 // 可供选择的来源 = 注册表已产出的数据名（②有出才有入 在选项层过滤）
 function candidateProducers() {
   return (state.reg?.names ?? []).map((d) => ({ id: d.producer.id, label: d.producer.label, name: d.name }));
+}
+/* ---- 来源编辑的衍生视图 ---- */
+function nodeInView(id: string): IRNode | undefined {
+  return currentView().nodes.find((n) => n.id === id);
+}
+// 某产出者的"有效消费方"（以各节点覆盖后的来源为准）
+function effectiveConsumersOf(producerId: string): Consumer[] {
+  return currentView().nodes
+    .filter((x) => x.id !== producerId && effectiveSources(x).some((s) => s.id === producerId))
+    .map((x) => {
+      const s = effectiveSources(x).find((s) => s.id === producerId)!;
+      return { id: x.id, label: x.label, via: s.via };
+    });
+}
+/* ---- 接线校验：注册表两规则（悬空=有出才有入 反例；重名=产出名唯一 反例） ---- */
+function validateSource(sourceNodeId: string, producer: { id: string; label: string }, via: string) {
+  const self = nodeInView(sourceNodeId);
+  if (!self) return { ok: false, reason: '未知', msg: '找不到要接线的节点' };
+  if (producer.id === sourceNodeId) return { ok: false, reason: '自身', msg: `不能把「${self.label}」接成自己的来源（一名一定义）` };
+  if (!nodeInView(producer.id)) return { ok: false, reason: '悬空', msg: `来源「${producer.label}」在本视图不存在，属悬空引用 · 拒通` };
+  if (effectiveSources(self).some((c) => c.id === producer.id)) return { ok: false, reason: '重名', msg: `来源「${producer.label}」已在来源列表，拒绝重复接线 · 拒通` };
+  return { ok: true, reason: '', msg: `接线有效：${producer.label} → ${self.label}（${via || ''}）` };
+}
+// 执行一次来源改动后的重渲染
+function refreshNow() {
+  renderNodes();
+  renderConnections();
+  renderMinimap();
+  refreshRegistry(false);
+}
+function setOverride(nodeId: string, sources: Consumer[]) {
+  if (!sources.length) state.sourceOverrides.delete(nodeId);
+  else state.sourceOverrides.set(nodeId, sources);
+  refreshNow();
+  if (openSourceEditorEl.matches(':not([hidden])')) renderSourceEditor();
+  if (state.selectedId === nodeId) renderPanel();
 }
 
 /* ================= 沙盘节点 ================= */
@@ -152,11 +187,12 @@ function nodeHtml(n: IRNode): string {
   if (n.style?.radius != null) styleBits.push(`border-radius:${n.style.radius}px`);
   const style = styleBits.length ? ` style="${styleBits.join(';')}"` : '';
   const pro = producerOf(n);
-  const cons = consumersOf(n);
+  const cons = effectiveSources(n);
+  const danglingCons = cons.filter((c) => !nodeInView(c.id));
   const flowChips = (pro || cons.length)
     ? `<div class="dslw-node-flow">
-        ${pro ? `<span class="dslw-node-pro" title="产出名 · 被 ${pro.consumers.length} 处消费，靠名字匹配"><i data-lucide="log-out"></i>${esc(pro.name)}</span>` : ''}
-        ${cons.length ? `<span class="dslw-node-con" title="埋点 · ${cons.map((c) => c.label).join('、')}"><i data-lucide="log-in"></i>${cons.length} 来源</span>` : ''}
+        ${pro ? `<span class="dslw-node-pro" title="产出名 · 被 ${effectiveConsumersOf(n.id).length} 处消费，靠名字匹配"><i data-lucide="log-out"></i>${esc(pro.name)}</span>` : ''}
+        ${cons.length ? `<span class="dslw-node-con${danglingCons.length ? ' dslw-node-con-invalid' : ''}" data-src-open="${n.id}" title="点我编辑来源 · ${cons.map((c) => c.label).join('、')}${danglingCons.length ? '（含悬空来源）' : ''}"><i data-lucide="log-in"></i>${cons.length} 来源</span>` : ''}
       </div>`
     : '';
   return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}
@@ -306,11 +342,14 @@ function renderPanel() {
   const p: IRPanel = n.panel || emptyPanel(n);
   // V2 · 数据流埋点：本节点的产出/来源（免连线，想深究才看明细）
   const proP = producerOf(n);
-  const consP = consumersOf(n);
-  const flowBlock = (proP || consP.length)
+  const proCons = effectiveConsumersOf(n.id);
+  const consP = effectiveSources(n);
+  const hasFlow = !!(state.reg && (state.reg.names.length > 0 || consP.length > 0));
+  const flowBlock = hasFlow
     ? `<div class="dslw-flowcard">
-        ${proP ? `<div class="dslw-flowcard-t"><i data-lucide="log-out"></i>产出名 <b>${esc(proP.name)}</b> · ${proP.consumers.length} 处消费</div>${proP.consumers.map((c) => `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${esc(c.label)}</span><span class="dslw-flowcard-via">${esc(c.via)}</span></div>`).join('')}` : ''}
-        ${consP.length ? `<div class="dslw-flowcard-t"><i data-lucide="log-in"></i>来源（埋点 · 靠数据名匹配）</div>${consP.map((c) => `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${esc(c.label)}</span><span class="dslw-flowcard-via">${esc(c.via)}</span></div>`).join('')}` : ''}
+        ${proP ? `<div class="dslw-flowcard-t"><i data-lucide="log-out"></i>产出名 <b>${esc(proP.name)}</b> · ${proCons.length} 处消费</div>${proCons.length ? proCons.map((c) => `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${esc(c.label)}</span><span class="dslw-flowcard-via">${esc(c.via)}</span></div>`).join('') : `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">暂无消费方</span></div>`}` : ''}
+        <div class="dslw-flowcard-t" style="margin-top:${proP ? '4px' : '0'}"><i data-lucide="log-in"></i>来源<button class="dslw-flowcard-edit" data-src-open="${n.id}"><i data-lucide="pencil"></i>编辑来源</button></div>
+        ${consP.length ? consP.map((c) => `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${esc(c.label)}</span><span class="dslw-flowcard-via">${esc(c.via)}</span></div>`).join('') : `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">暂无来源 · 开编辑从注册表接线</span></div>`}
       </div>`
     : '';
   const tabOrder: PanelTab[] = ['issues', 'params', 'code', 'io'];
@@ -535,6 +574,118 @@ function nameHtml(d: DataName): string {
   </div>`;
 }
 
+/* ================= 来源接线编辑器（V2 · 语义层改来源） ================= */
+function openSourceEditor(nodeId: string) {
+  state.srcEditNode = nodeId;
+  renderSourceEditor();
+  openSourceEditorEl.hidden = false;
+  srcBackdrop.classList.add('is-open');
+}
+function closeSourceEditor() {
+  state.srcEditNode = '';
+  openSourceEditorEl.hidden = true;
+  srcBackdrop.classList.remove('is-open');
+}
+function renderSourceEditor() {
+  const n = state.srcEditNode ? nodeInView(state.srcEditNode) : undefined;
+  if (!n) { closeSourceEditor(); return; }
+  const srcs = effectiveSources(n);
+  const cands = candidateProducers().filter((c) => c.id !== n.id && !srcs.some((s) => s.id === c.id));
+  const hasOverride = state.sourceOverrides.has(n.id);
+  const dangling = srcs.filter((s) => !nodeInView(s.id));
+
+  const list = srcs.length
+    ? srcs.map((s, i) => {
+        const invalid = !nodeInView(s.id);
+        return `<div class="dslw-src-item ${invalid ? 'invalid' : ''}">
+            <span class="dslw-src-idx">#${i + 1}</span>
+            <span class="dslw-src-label">${esc(s.label)}</span>
+            <span class="dslw-src-via">${esc(s.via)}</span>
+            <span class="dslw-src-tag">${invalid ? '悬空 · 拒' : '已接'}</span>
+            <button class="dslw-src-remove" data-rm="${esc(s.id)}" title="移除来源"><i data-lucide="x"></i></button>
+          </div>`;
+      }).join('')
+    : `<div class="dslw-src-empty">暂无来源 —— 从下方注册表候选里接一个进来说明「它吃什么」</div>`;
+
+  const opts = cands.length
+    ? cands.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} ← ${esc(c.label)}</option>`).join('')
+    : `<option value="" disabled>暂无可接线来源</option>`;
+
+  openSourceEditorEl.innerHTML = `
+    <div class="dslw-srcedit-head">
+      <i data-lucide="plug-zap"></i>
+      <div>
+        <div class="dslw-srcedit-title">来源接线 · ${esc(n.label)}</div>
+        <div class="dslw-srcedit-sub">语义层改来源，不碰连线 · 即时用注册表两规则校验（悬空 / 重名标红拒通）</div>
+      </div>
+      <button class="dslw-srcedit-close" id="src-close" title="关闭"><i data-lucide="x"></i></button>
+    </div>
+    <div class="dslw-srcedit-body">
+      <div class="dslw-srcedit-sec-label">当前来源（${srcs.length}）<button class="dslw-srcedit-reset" id="src-reset" ${hasOverride ? '' : 'disabled'}>${hasOverride ? '重置为 DSL 解析' : '未做本地覆盖'}</button></div>
+      <div class="dslw-src-list" id="src-list">${list}</div>
+      <div class="dslw-srcedit-sec-label">从注册表接线（候选产出名）</div>
+      <div class="dslw-src-add-row">
+        <select class="dslw-src-select" id="src-select">${opts}</select>
+        <button class="dslw-src-add" id="src-add" ${cands.length ? '' : 'disabled'}><i data-lucide="plus"></i>接线</button>
+      </div>
+      <div class="dslw-src-hint" id="src-hint"><i data-lucide="info"></i>${dangling.length ? `${dangling.length} 个来源为悬空引用（已标红），需移除或重接` : '选择候选后即时校验'}</div>
+    </div>
+    <div class="dslw-srcedit-foot">
+      <button class="dslw-srcedit-btn primary" id="src-done">完成</button>
+    </div>`;
+  icons();
+
+  $('#src-close')!.addEventListener('click', closeSourceEditor);
+  $('#src-done')!.addEventListener('click', closeSourceEditor);
+  $('#src-reset')!.addEventListener('click', () => applySourceReset(n.id));
+  $('#src-add')!.addEventListener('click', () => applySourceAdd(n.id));
+  $('#src-select')!.addEventListener('change', () => renderSourceHint(n.id));
+  openSourceEditorEl.querySelectorAll<HTMLElement>('.dslw-src-remove').forEach((b) =>
+    b.addEventListener('click', () => applySourceRemove(n.id, b.dataset.rm!)));
+  renderSourceHint(n.id);
+}
+function renderSourceHint(sourceNodeId: string) {
+  const n = nodeInView(sourceNodeId);
+  const hint = $('#src-hint');
+  if (!n || !hint) return;
+  const sel = $('#src-select') as HTMLSelectElement;
+  const pid = sel.value;
+  const cand = pid ? candidateProducers().find((c) => c.id === pid) : undefined;
+  if (!pid || !cand) return; // 未选择时保持中性提示
+  const v = validateSource(sourceNodeId, { id: cand.id, label: cand.label }, cand.name);
+  hint.classList.toggle('ok', v.ok);
+  hint.classList.toggle('err', !v.ok);
+  hint.innerHTML = (v.ok ? `<i data-lucide="circle-check"></i>` : `<i data-lucide="circle-x"></i>`) + esc(v.msg);
+  icons();
+}
+function applySourceAdd(sourceNodeId: string) {
+  const n = nodeInView(sourceNodeId);
+  const sel = $('#src-select') as HTMLSelectElement;
+  if (!n || !sel.value) return;
+  const cand = candidateProducers().find((c) => c.id === sel.value);
+  if (!cand) return;
+  const v = validateSource(sourceNodeId, { id: cand.id, label: cand.label }, cand.name);
+  if (!v.ok) { toast(v.msg, 'circle-x'); renderSourceHint(sourceNodeId); return; }
+  const next = [...effectiveSources(n), { id: cand.id, label: cand.label, via: cand.name }];
+  setOverride(sourceNodeId, next);
+  toast(`已接线：${n.label} ← ${cand.label}（${cand.name}）`, 'plug-zap');
+}
+function applySourceRemove(sourceNodeId: string, producerId: string) {
+  const n = nodeInView(sourceNodeId);
+  if (!n) return;
+  const next = effectiveSources(n).filter((s) => s.id !== producerId);
+  setOverride(sourceNodeId, next);
+  toast('已移除来源', 'unplug');
+}
+function applySourceReset(sourceNodeId: string) {
+  const n = nodeInView(sourceNodeId);
+  if (!n) return;
+  state.sourceOverrides.delete(sourceNodeId);
+  refreshNow();
+  renderSourceEditor();
+  toast(`「${n.label}」来源已重置为 DSL 解析`, 'rotate-ccw');
+}
+
 /* ================= 事件绑定 ================= */
 function bindStatic() {
   $('#zoom-in')!.addEventListener('click', () => { state.zoom = clampZoom(state.zoom * 1.15); applyTransform(); });
@@ -569,6 +720,17 @@ function bindStatic() {
     registryEl.classList.toggle('is-open', open);
     refreshRegistry();
   });
+
+  // 来源接线编辑器：点节点卡片「来源」chip / 面板「编辑来源」按钮弹出
+  document.addEventListener('click', (e) => {
+    const src = (e.target as HTMLElement).closest<HTMLElement>('[data-src-open]');
+    if (!src) return;
+    e.stopPropagation();
+    const nodeId = src.dataset.srcOpen!;
+    if (state.selectedId !== nodeId) selectNode(nodeId, { suppressToast: true });
+    openSourceEditor(nodeId);
+  });
+  srcBackdrop.addEventListener('click', closeSourceEditor);
 
   document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
     item.addEventListener('click', () => {
