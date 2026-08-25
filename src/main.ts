@@ -19,6 +19,8 @@ import {
 import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './views';
 import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
+import { buildContract, applyProbeObservation } from './contract';
+import type { ContractEntry } from './contract';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -66,6 +68,8 @@ const state = {
   probeSeq: 0,
   // 探针可视化投影：一次"运行观测"触发的数据流动画（令牌沿来/去向边流动 + 数据名标签），短暂展示后自动消隐
   probeFx: null as null | { nodeId: string; input: string[]; output: string[] },
+  // 运行时契约台账：静态基线(normalize) + 探针观测回写，单向投影，不写回原始 DSL
+  contract: [] as ContractEntry[],
   // 视图栈：stack[0]=顶层(root)，栈顶=当前正在渲染的视图
   stack: [] as IRView[],
   // 面包屑段（供回退）
@@ -280,6 +284,7 @@ function subviewCtx(): SubViewContext {
     versions: state.versions,
     log: state.log,
     probes: state.probes,
+    contract: state.contract,
   };
 }
 function overrideChanges(): string[] {
@@ -342,11 +347,17 @@ function updateSideBadges() {
   if (verEl) verEl.textContent = String(state.versions.length);
   const probeEl = $('.dslw-nav-item[data-nav="probe"] .dslw-nav-badge-num');
   if (probeEl) probeEl.textContent = String(state.probes.length);
+  const contractEl = $('.dslw-nav-item[data-nav="contract"] .dslw-nav-badge-num');
+  if (contractEl) contractEl.textContent = String(state.contract.length);
 }
 
 /* ================= 卡片局部埋点（运行时局部探针） ================= */
 function probeOf(nodeId: string): Probe | undefined {
   return state.probes.find((p) => p.nodeId === nodeId);
+}
+// 运行时契约：该卡的活文档（静态基线 + 探针回写）。卡面据此展示"实时跑什么"
+function contractOf(nodeId: string): ContractEntry | undefined {
+  return state.contract.find((c) => c.nodeId === nodeId);
 }
 function toggleProbe(nodeId: string) {
   const n = currentView().nodes.find((x) => x.id === nodeId);
@@ -430,6 +441,9 @@ function runProbe(probeId: string) {
     `${probe.nodeLabel}：第 ${probe.runs} 次观测 · 入 ${input.join('、') || '—'} 出 ${output.join('、') || '—'}` + (evNote ? ` · ${evNote}` : '') + (isResidual(probe) ? '（已超阈，疑似忘拔）' : ''));
   renderNodes();
   if (state.selectedId === probe.nodeId) renderPanel();
+  // 埋点自动回写运行时契约：把本次观测到的入/出数据名 + 轨迹事件沉淀进活文档（单向投影）
+  const ce = applyProbeObservation(state.contract, probe, input, output, probe.lastEvent);
+  if (ce) pushLog('contract', `运行时契约回写：${ce.label} · 入 ${ce.input.join('、') || '—'} 出 ${ce.output.join('、') || '—'}${ce.evidence} 次证据${ce.events.some((e) => e.severity === 'unexpected') ? ' · 轨迹含疑似bug' : ''}`);
   renderSubviewInto();
   updateSideBadges();
   playProbeFx(probe.nodeId, input, output); // 探针可视化投影：令牌沿数据流边流动 + 数据名标签
@@ -493,6 +507,16 @@ function nodeHtml(n: IRNode): string {
   const probeAction = n.id === state.selectedId
     ? `<button class="dslw-node-probe-btn ${probe ? 'on' : ''}" data-probe-toggle="${n.id}" title="${probe ? '拔除探针' : '埋设局部探针，只观测该节点数据流'}"><i data-lucide="${probe ? 'eye-off' : 'scan'}"></i>${probe ? '拔探针' : '埋探针'}</button>`
     : '';
+  // ③ 运行时契约：这张卡"实时跑什么"（活文档：静态基线 + 探针观测回写）
+  const ce = contractOf(n.id);
+  const rtChip = (ce && (ce.api || ce.evidence > 0 || ce.events.some((e) => e.severity === 'unexpected')))
+    ? `<div class="dslw-node-rt${ce.events.some((e) => e.severity === 'unexpected') ? ' has-bug' : ''}" title="${ce.evidence > 0 ? '探针观测回写 · ' + ce.evidence + ' 次证据: ' : '运行时契约 · '}入 ${ce.input.join('、') || '—'} 出 ${ce.output.join('、') || '—'}">
+        <i data-lucide="${ce.events.some((e) => e.severity === 'unexpected') ? 'alert-triangle' : 'activity'}"></i>
+        ${ce.api ? `<span class="api">${esc(ce.api)}</span>` : ''}
+        ${ce.evidence > 0 ? `<span class="ev">观测${ce.evidence}次</span>` : ''}
+        ${ce.events.some((e) => e.outcome !== 'ok') ? `<span class="bug">轨迹异常</span>` : ''}
+      </div>`
+    : '';
   return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}>
     ${accentBar}
     <span class="dslw-node-port in"></span>
@@ -503,6 +527,7 @@ function nodeHtml(n: IRNode): string {
     <div class="dslw-node-desc"><span class="dslw-node-role">${esc(n.role)}</span>${esc(n.panel?.subtitle || n.statusText)}</div>
     ${flowChips}
     ${shapeTag}
+    ${rtChip}
     <div class="dslw-node-footer">${drill}${probeAction}</div>
   </div>`;
 }
@@ -651,6 +676,7 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.selectedId = '';
   state.pos = new Map(p.root.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   seedAutoProbes(); // LLM 自动埋点：运行轨迹含 unexpected 的卡默认挂探针
+  state.contract = buildContract(p.root); // 运行时契约台帐：重建静态基线（不写回原始 DSL）
   renderAll();
   applyViewMode('global');
   $(`.dslw-project-name`)!.textContent = p.title;

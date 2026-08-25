@@ -8,8 +8,9 @@ import type { Registry, RegistryIssue, Consumer } from './registry';
 import { buildRegistry } from './registry';
 import type { Probe } from './probe';
 import { isResidual, RESIDUAL_THRESHOLD } from './probe';
+import type { ContractEntry } from './contract';
 
-export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe';
+export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe' | 'contract';
 
 export interface VersionEntry {
   name: string;          // v1 / v2 ...
@@ -25,7 +26,7 @@ export interface SyncEntry {
   id: string;
   time: string;
   ts: number;
-  kind: 'finalize' | 'ai' | 'source-add' | 'source-remove' | 'source-reset' | 'issue' | 'data' | 'probe-add' | 'probe-run' | 'probe-remove' | 'probe-residual';
+  kind: 'finalize' | 'ai' | 'source-add' | 'source-remove' | 'source-reset' | 'issue' | 'data' | 'probe-add' | 'probe-run' | 'probe-remove' | 'probe-residual' | 'contract';
   icon: string;
   text: string;
 }
@@ -38,6 +39,7 @@ export interface SubViewContext {
   versions: VersionEntry[];
   log: SyncEntry[];
   probes: Probe[];       // 卡片局部埋点台账
+  contract: ContractEntry[];  // 运行时契约台账（静态基线 + 探针观测回写）
 }
 
 /* ================= 工具 ================= */
@@ -167,6 +169,7 @@ function syncIcon(k: SyncEntry['kind']): string {
     : k === 'probe-run' ? 'activity'
     : k === 'probe-remove' ? 'eye-off'
     : k === 'probe-residual' ? 'alert-triangle'
+    : k === 'contract' ? 'file-diff'
     : 'message-square';
 }
 export function syncHtmlAll(ctx: SubViewContext): string {
@@ -179,13 +182,47 @@ export function syncHtmlAll(ctx: SubViewContext): string {
     </div>`).join('');
 }
 
+/* ================= 运行时契约台账（活文档：静态基线 + 探针观测回写） ================= */
+function contractHtmlAll(ctx: SubViewContext): string {
+  if (!ctx.contract.length) return `<div class="dslw-empty">还没有运行时契约。</div>
+    <div class="dslw-probe-lead">运行时契约把每张功能卡的<b>真实入/出数据名 + 观测轨迹</b>沉淀成台账：静态基线来自 DSL 运行时流，<b>探针每运行一次观测就自动回写一份证据</b>。卡片打开即见这张卡实时跑什么。</div>`;
+  const learned = ctx.contract.filter((c) => c.evidence > 0).length;
+  const abnormal = ctx.contract.filter((c) => c.events.some((e) => e.severity === 'unexpected' || e.outcome !== 'ok')).length;
+  const stats = `<div class="dslw-sv-stats">
+    <div class="dslw-sv-stat"><b>${ctx.contract.length}</b>运行时契约</div>
+    <div class="dslw-sv-stat"><b>${learned}</b>观测回写</div>
+    <div class="dslw-sv-stat"><b>${abnormal}</b>轨迹异常</div>
+  </div>`;
+  const rows = ctx.contract.map((c) => {
+    const learnedCls = c.evidence > 0 ? (c.events.some((e) => e.severity === 'unexpected') ? 'dslw-badge-warn' : 'dslw-badge-brand') : 'dslw-badge-dark';
+    const learnedTxt = c.evidence > 0 ? (c.events.some((e) => e.severity === 'unexpected') ? '观测·疑bug' : `回写·${c.evidence}证`) : '静态基线';
+    const srcTxt = c.learnedBy === 'user' ? '手动回写' : c.learnedBy === 'llm' ? 'AI 回写' : '静态基线';
+    const inTxt = c.input.join('、') || '—';
+    const outTxt = c.output.join('、') || '—';
+    const evLines = c.events.filter((e) => e.outcome !== 'ok').map((e) =>
+      `<span class="dslw-sv-ievent ${e.outcome === 'panic' ? 'panic' : 'error'}">${e.outcome === 'panic' ? `✗ panic · ${esc(e.label || '')}` : `△ ${esc(e.errorCode || '')} · ${esc(e.label || '')}`}${e.severity === 'unexpected' ? ' · <b>疑似bug</b>' : ''}</span>`).join('');
+    return `<div class="dslw-sv-issue">
+      <div class="dslw-sv-ihead">
+        <span class="dslw-badge ${learnedCls}">${learnedTxt}</span>
+        <span class="dslw-sv-inode">${esc(c.label)}</span>
+        <span class="dslw-sv-ititle" style="margin-left:auto;font-weight:400;font-size:11px;color:var(--dslw-muted-foreground)">${srcTxt}${c.updatedAtStr ? ' · ' + esc(c.updatedAtStr) : ''}</span>
+      </div>
+      ${c.api ? `<div class="dslw-sv-ititle"><code class="dslw-chip">${esc(c.api)}</code> 运行接口</div>` : ''}
+      <div class="dslw-sv-idesc">入：${esc(inTxt)}　出：${esc(outTxt)}</div>
+      ${evLines}
+    </div>`;
+  }).join('');
+  return stats + rows;
+}
+
 /* ================= 头部 + 面板（积木层只负责数据，不碰导航切换） ================= */
 export const subViewMeta: Record<Exclude<SubViewTab, 'sandbox'>, { title: string; icon: string; hint: string; tab: string }> = {
   history: { title: '版本历史', icon: 'history', hint: '定稿同步会产生新版本；当前项目基于真实 DSL 快照', tab: 'history' },
   issues: { title: '问题清单', icon: 'alert-circle', hint: '注册表两规则校验 + 节点注记 + 残留探针，跨全部子图层聚合', tab: 'issues' },
   source: { title: 'DSL 源码', icon: 'code-2', hint: '展示当前视图归一化（normalize）后的 IR 快照', tab: 'source' },
-  sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 探针埋拔 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
+  sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 探针埋拔 / 运行时回写 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
   probe: { title: '探针管理', icon: 'scan', hint: '全项目埋点总台账：埋 → 运行观测 → 拔除/残留自检（LLM 忘拔的兜底底账）', tab: 'probe' },
+  contract: { title: '运行时契约', icon: 'file-diff', hint: '每张卡的实时入/出数据名 + 观测轨迹（静态基线 + 探针自动回写，活文档）', tab: 'contract' },
 };
 export function headerHtml(tab: Exclude<SubViewTab, 'sandbox'>, ctx: SubViewContext): string {
   const meta = subViewMeta[tab];
@@ -214,6 +251,7 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
   }
   else if (tab === 'source') body = sourceHtmlAll(ctx);
   else if (tab === 'probe') body = probeHtmlAll(ctx);
+  else if (tab === 'contract') body = contractHtmlAll(ctx);
   else body = syncHtmlAll(ctx);
   return `${headerHtml(tab as Exclude<SubViewTab, 'sandbox'>, ctx)}<div class="dslw-sv-body">${body}</div>`;
 }

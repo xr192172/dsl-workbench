@@ -380,6 +380,7 @@ button { font-family: inherit; }
 .dslw-badge-info { background: var(--dslw-info-subtle); color: var(--dslw-info-text); }
 .dslw-badge-gray { background: var(--dslw-muted); color: var(--dslw-muted-foreground); }
 .dslw-badge-dark { background: var(--dslw-primary); color: #fff; }
+.dslw-badge-brand { background: var(--dslw-brand); color: #fff; }
 .dslw-badge-danger { background: var(--dslw-danger-subtle); color: var(--dslw-destructive); }
 
 /* 小地图 & 图例 */
@@ -1088,6 +1089,19 @@ button { font-family: inherit; }
 .dslw-node-shape svg { width: 11px; height: 11px; flex-shrink: 0; }
 .dslw-node-shape.in { border-left: 3px solid var(--dslw-info); }
 .dslw-node-shape.out { border-left: 3px solid var(--dslw-brand); }
+
+/* ③ 运行时契约芯片：这张卡"实时跑什么"（静态基线 + 探针观测回写），可悬停看入/出数据名 */
+.dslw-node-rt {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;
+  padding: 4px 8px; border-radius: 7px; cursor: default;
+  font-size: 11px; color: var(--dslw-brand); background: var(--dslw-brand-subtle, rgba(37,99,235,0.08));
+  border: 1px solid rgba(37,99,235,0.18);
+}
+.dslw-node-rt svg { width: 12px; height: 12px; flex-shrink: 0; }
+.dslw-node-rt .api { font-family: var(--dslw-font-mono); font-weight: 600; }
+.dslw-node-rt .ev { color: var(--dslw-muted-foreground); font-variant-numeric: tabular-nums; }
+.dslw-node-rt .bug { color: var(--dslw-warning-text); font-weight: 600; }
+.dslw-node-rt.has-bug { border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.09); color: var(--dslw-warning-text); }
 
 /* ② 探针：被动徽标（有探针的卡） + 主动动作（选中卡的埋/拔） */
 .dslw-node-probe-badge {

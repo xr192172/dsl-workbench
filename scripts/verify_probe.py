@@ -88,6 +88,16 @@ with sync_playwright() as p:
     print("[probe-view] batch-clean button =", batch_btn, "| lastEvent row =", ev_row)
     pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_probeview.png")
 
+    # —— 运行时契约台账：探针观测自动回写 ——
+    #    先看契约导航数（>0 = 静态基线已就绪），再运行观测确认回写证据累加
+    pg.click('.dslw-nav-item[data-nav="contract"]')
+    pg.wait_for_timeout(400)
+    contract_cards = pg.locator("#subview .dslw-sv-issue").count()
+    stat_txt = pg.locator("#subview .dslw-sv-stats").inner_text().strip()
+    print("[contract] ledger cards =", contract_cards)
+    print("[contract] stats =", stat_txt.replace("\n", " / "))
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_contract.png")
+
     # —— 问题清单应包含「残留探针」 ——
     pg.click('.dslw-nav-item[data-nav="issues"]')
     pg.wait_for_timeout(400)
