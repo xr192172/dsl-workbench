@@ -34,7 +34,7 @@ export interface IRNode {
   h: number;
   // 来源已有坐标（true = 尊重坐标；false = 待自动布局）
   hasPos: boolean;
-  style?: { bg?: string; color?: string; border?: string; radius?: number };
+  style?: { accent?: string };
   // 端口数据形状（序列化为 "in/out" 描述，供 io 面板）
   shapes?: { in?: string; out?: string };
   // 细分：点进去就是它的子图（"细分展开顶层"）

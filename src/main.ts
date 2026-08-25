@@ -6,13 +6,17 @@
    · 数据源切换、面包屑回退、分层视图、代码/IO 面板
    ============================================================ */
 import './styles/app.css';
-import { createIcons } from 'lucide';
+import { createIcons, icons as lucideIcons } from 'lucide';
 import type {
   IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
 } from './ir/types';
 import { sources } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
+import {
+  renderSubview, countNodes, issuesCount,
+} from './views';
+import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './views';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -24,7 +28,7 @@ function $(sel: string): HTMLElement | null {
   return document.querySelector(sel);
 }
 function icons() {
-  try { createIcons(); } catch { /* lucide 不可用时静默降级 */ }
+  try { createIcons({ icons: lucideIcons }); } catch (e) { /* 图标不可用时静默降级 */ console.error(e); }
 }
 function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"]/g, (c) =>
@@ -50,6 +54,11 @@ const state = {
   pos: new Map<string, { x: number; y: number }>(),
   heights: new Map<string, number>(),
   project: sources[0].project,
+  // 侧栏子视图：当前激活 tab（sandbox=沙盘；其余=true 渲染子视图）
+  svTab: 'sandbox' as SubViewTab,
+  // 版本栈 + 同步日志（子视图的真实数据源，事件驱动累积）
+  versions: [] as VersionEntry[],
+  log: [] as SyncEntry[],
   // 视图栈：stack[0]=顶层(root)，栈顶=当前正在渲染的视图
   stack: [] as IRView[],
   // 面包屑段（供回退）
@@ -69,6 +78,8 @@ const connectionsSvg = $('#connections') as unknown as SVGSVGElement;
 const panel = $('#panel')!;
 const openSourceEditorEl = $('#srcedit') as HTMLElement;
 const srcBackdrop = $('#srcedit-backdrop') as HTMLElement;
+const subviewEl = $('#subview') as HTMLElement;
+const canvasEl = $('#canvas') as HTMLElement;
 
 /* ================= 当前视图 ================= */
 function currentView(): IRView {
@@ -122,7 +133,20 @@ function iconFor(n: IRNode): string {
     scanner: 'scan', generator: 'wand-2', processor: 'cpu', writer: 'pen-tool',
     detector: 'search', review: 'clipboard-check', output: 'package', roller: 'conveyor',
   };
-  return map[n.role] || map[n.type] || 'square';
+  return map[n.role] || map[n.type] || iconByLabel(n.label) || 'square';
+}
+// 兜底：真实 DSL 多数节点不带 type（role 退化成 normal），
+// 按 label 关键词给一个便于理解的语义图标，与 mock 风格一致。
+function iconByLabel(label: string): string {
+  const low = (label || '').toLowerCase();
+  if (low.includes('llm') || low.includes('aam') || low.includes('model')) return 'brain';
+  if (low.includes('permanent') || low.includes('永久') || low.includes('l0') || low.includes('持久')) return 'database';
+  if (low.includes('summary') || low.includes('摘要') || low.includes('archive')) return 'file-text';
+  if (low.includes('queue') || low.includes('队列') || low.includes('fifo') || low.includes('list')) return 'list-ordered';
+  if (low.includes('round') || low.includes('轮') || low.includes('注入') || low.includes('injection')) return 'clock';
+  if (low.includes('retrieval') || low.includes('检索') || low.includes('cache')) return 'zap';
+  if (low.includes('compose') || low.includes('组装') || low.includes('composition')) return 'layers';
+  return '';
 }
 const statusKindOf: Record<IRStatus, string> = { ok: 'ok', warn: 'warn', info: 'info', gray: 'gray', focus: 'focus' };
 
@@ -174,18 +198,101 @@ function setOverride(nodeId: string, sources: Consumer[]) {
   if (state.selectedId === nodeId) renderPanel();
 }
 
+/* ================= 侧栏子视图（版本历史 / 问题清单 / DSL 源码 / 同步记录） ================= */
+let syncSeq = 0;
+function pushLog(kind: SyncEntry['kind'], text: string) {
+  state.log.unshift({ id: `s${++syncSeq}`, time: fmtTime(Date.now()), ts: Date.now(), kind, icon: '', text });
+  renderSubviewInto(); // 若正在看同步记录，实时刷新
+}
+function fmtTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function subviewCtx(): SubViewContext {
+  return {
+    projectTitle: state.project.title,
+    view: currentView(),
+    reg: state.reg || buildRegistry(currentView()),
+    sourceOverrides: state.sourceOverrides,
+    versions: state.versions,
+    log: state.log,
+  };
+}
+function overrideChanges(): string[] {
+  return [...state.sourceOverrides.entries()].map(([id, cons]) => {
+    const n = currentView().nodes.find((x) => x.id === id);
+    const name = n?.label || id;
+    return cons.length
+      ? `${name} 的来源改为：${cons.map((c) => c.label).join('、')}`
+      : `${name} 的来源被清空（语义层取消接线）`;
+  });
+}
+function captureVersion(source: VersionEntry['source'], extra: string[]) {
+  const v: VersionEntry = {
+    name: `v${state.versions.length + 1}`,
+    time: fmtTime(Date.now()), ts: Date.now(),
+    source, nodeCount: countNodes(state.project.root), viewCount: 1 + subtreeCount(state.project.root),
+    changes: [...overrideChanges(), ...extra],
+  };
+  state.versions.push(v);
+  pushLog(source === 'finalize' ? 'finalize' : 'ai', `生成${source === 'finalize' ? '定稿' : 'AI 建议'}版本「${v.name}」 · ${v.nodeCount} 节点`);
+  updateSideBadges();
+  return v;
+}
+function subtreeCount(root: IRView): number {
+  let c = 0;
+  const walk = (v: IRView) => v.nodes.forEach((n) => { if (n.children) { c++; walk(n.children); } });
+  walk(root);
+  return c;
+}
+function openSubView(tab: SubViewTab) {
+  state.svTab = tab;
+  canvasEl.style.display = 'none';
+  subviewEl.hidden = false;
+  renderSubviewInto();
+  document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
+    item.classList.toggle('active', item.dataset.nav === tab));
+}
+function showSandbox() {
+  state.svTab = 'sandbox';
+  canvasEl.style.display = '';
+  subviewEl.hidden = true;
+  document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
+    item.classList.toggle('active', item.dataset.nav === 'sandbox'));
+}
+function renderSubviewInto() {
+  if (state.svTab === 'sandbox') return;
+  subviewEl.innerHTML = renderSubview(state.svTab, subviewCtx());
+  icons();
+  const copyBtn = subviewEl.querySelector<HTMLButtonElement>('#sv-copy');
+  if (copyBtn) copyBtn.addEventListener('click', () => {
+    const code = subviewEl.querySelector<HTMLElement>('.dslw-sv-code')?.textContent || '';
+    navigator.clipboard?.writeText(code).then(() => toast('DSL 快照已复制到剪贴板', 'copy')).catch(() => toast('复制失败', 'circle-x'));
+  });
+}
+function updateSideBadges() {
+  const count = issuesCount(state.project.root);
+  const countEl = $('#side-issue-count');
+  if (countEl) countEl.textContent = String(count);
+  const verEl = $('.dslw-nav-item[data-nav="history"] .dslw-nav-badge-num');
+  if (verEl) verEl.textContent = String(state.versions.length);
+}
+
 /* ================= 沙盘节点 ================= */
 function nodeHtml(n: IRNode): string {
   const sel = n.id === state.selectedId ? 'selected' : '';
   const drill = n.children
     ? `<button class="dslw-node-drill" data-drill="${n.id}" title="展开子图">${n.children.nodes.length} 项<i data-lucide="chevron-right"></i></button>`
     : `<span class="dslw-node-footer-plain">${n.statusText}</span>`;
-  const styleBits: string[] = [];
-  if (n.style?.bg) styleBits.push(`background:${n.style.bg}`);
-  if (n.style?.color) styleBits.push(`color:${n.style.color}`);
-  if (n.style?.border) styleBits.push(`border-color:${n.style.border}`);
-  if (n.style?.radius != null) styleBits.push(`border-radius:${n.style.radius}px`);
-  const style = styleBits.length ? ` style="${styleBits.join(';')}"` : '';
+  // 统一复用系统浅色卡片款式（mock 同款）；数据自带模块色降级为顶部主题色条。
+  // 宽度收敛到紧凑尺寸：真实 DSL 容器宽(几百~900)会让卡片变超长条，钳到正常大小。
+  const cardW = Math.min(n.w, 240);
+  const styleBits: string[] = [`left:${n.x}px`, `top:${n.y}px`, `width:${cardW}px`];
+  const style = ` style="${styleBits.join(';')}"`;
+  const accentBar = n.style?.accent
+    ? `<div class="dslw-node-accent" style="background:${n.style.accent}"></div>`
+    : '';
   const pro = producerOf(n);
   const cons = effectiveSources(n);
   const danglingCons = cons.filter((c) => !nodeInView(c.id));
@@ -195,8 +302,8 @@ function nodeHtml(n: IRNode): string {
         ${cons.length ? `<span class="dslw-node-con${danglingCons.length ? ' dslw-node-con-invalid' : ''}" data-src-open="${n.id}" title="点我编辑来源 · ${cons.map((c) => c.label).join('、')}${danglingCons.length ? '（含悬空来源）' : ''}"><i data-lucide="log-in"></i>${cons.length} 来源</span>` : ''}
       </div>`
     : '';
-  return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}
-      style="left:${n.x}px;top:${n.y}px;width:${n.w}px;">
+  return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}>
+    ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
     <div class="dslw-node-status"><span class="dslw-status-dot ${statusKindOf[n.status]}"></span><span class="dslw-status-text ${statusKindOf[n.status]}${n.status === 'focus' ? ' focus-text' : ''}">${n.statusText}</span></div>
@@ -210,12 +317,31 @@ function renderNodes() {
   nodesLayer.innerHTML = currentView().nodes.map((n) => nodeHtml(n)).join('');
   icons();
   measureHeights();
+  avoidVerticalOverlap();
 }
 function measureHeights() {
   nodesLayer.querySelectorAll<HTMLElement>('.dslw-node').forEach((nd) => {
     const id = nd.dataset.id!;
     state.heights.set(id, nd.offsetHeight);
   });
+}
+// 二次提炼 · 自动避让：真实 DSL 声明高度常小于卡片实际渲染高度(内容撑开)，
+// 同列相邻卡片若上下重叠则把下方节点下推到上方底部 + 间距，消除"叠一起"。
+function avoidVerticalOverlap() {
+  const nodes = currentView().nodes.slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  const lanes = new Map<number, number>(); // 按列(x)追踪已占用底部
+  const spacing = 16;
+  for (const n of nodes) {
+    const h = state.heights.get(n.id) ?? n.h;
+    const bottom = lanes.get(Math.round(n.x)) ?? 0;
+    if (n.y < bottom) {
+      n.y = bottom + spacing;
+      state.pos.set(n.id, { x: n.x, y: n.y });
+      const el = nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${n.id}"]`);
+      if (el) el.style.top = n.y + 'px';
+    }
+    lanes.set(Math.round(n.x), n.y + h);
+  }
 }
 
 /* ================= 小地图 ================= */
@@ -325,6 +451,8 @@ function drill(id: string) {
 }
 function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.project = p;
+  // 语义来源覆盖是当前视图的临时编辑，切换数据源即作废
+  state.sourceOverrides = new Map();
   state.stack = [p.root];
   state.crumbs = [];
   state.selectedId = '';
@@ -332,7 +460,11 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
   renderAll();
   applyViewMode('global');
   $(`.dslw-project-name`)!.textContent = p.title;
-  if (!fromCrumbsReset) toast(`已切换到「${p.title}」 · ${p.datasource}`, 'database');
+  updateSideBadges();
+  if (!fromCrumbsReset) {
+    pushLog('data', `数据源切换至「${p.title}」 · ${countNodes(p.root)} 节点`);
+    toast(`已切换到「${p.title}」 · ${p.datasource}`, 'database');
+  }
 }
 
 /* ================= 右侧面板（IR） ================= */
@@ -485,6 +617,8 @@ function onIssueAction(e: Event) {
   const action = btn.dataset.action;
   const msg = action === 'accept' ? '已采纳建议，变更进入待审清单' : action === 'ignore' ? '已忽略该问题' : '已发起讨论';
   issueEl.classList.add('resolved');
+  pushLog('issue', `${msg}（${issueEl.querySelector('.dslw-issue-title')?.textContent || '问题'}）`);
+  updateSideBadges();
   const tabTitle = panel.querySelector<HTMLElement>('.dslw-tab[data-tab="issues"]');
   const remain = panel.querySelectorAll('.dslw-issue:not(.resolved)').length;
   if (tabTitle && !remain) tabTitle.textContent = '问题清单 (0)';
@@ -668,6 +802,7 @@ function applySourceAdd(sourceNodeId: string) {
   if (!v.ok) { toast(v.msg, 'circle-x'); renderSourceHint(sourceNodeId); return; }
   const next = [...effectiveSources(n), { id: cand.id, label: cand.label, via: cand.name }];
   setOverride(sourceNodeId, next);
+  pushLog('source-add', `${n.label} 新增来源 ← ${cand.label}（${cand.name}）`);
   toast(`已接线：${n.label} ← ${cand.label}（${cand.name}）`, 'plug-zap');
 }
 function applySourceRemove(sourceNodeId: string, producerId: string) {
@@ -675,6 +810,7 @@ function applySourceRemove(sourceNodeId: string, producerId: string) {
   if (!n) return;
   const next = effectiveSources(n).filter((s) => s.id !== producerId);
   setOverride(sourceNodeId, next);
+  pushLog('source-remove', `${n.label} 移除来源（原 ${producerId}）`);
   toast('已移除来源', 'unplug');
 }
 function applySourceReset(sourceNodeId: string) {
@@ -683,6 +819,7 @@ function applySourceReset(sourceNodeId: string) {
   state.sourceOverrides.delete(sourceNodeId);
   refreshNow();
   renderSourceEditor();
+  pushLog('source-reset', `${n.label} 来源重置为 DSL 解析`);
   toast(`「${n.label}」来源已重置为 DSL 解析`, 'rotate-ccw');
 }
 
@@ -696,10 +833,15 @@ function bindStatic() {
 
   $('#ai-regenerate')!.addEventListener('click', () => {
     toast('AI 正在重新生成 DSL…', 'sparkles');
-    setTimeout(() => toast('重新生成完成，建议 7 处变更', 'check'), 1400);
+    pushLog('ai', 'AI 开始重新生成 DSL（结构层建议）');
+    setTimeout(() => {
+      captureVersion('ai', ['AI 建议重新编排部分功能簇与数据流']);
+      toast('重新生成完成，已生成 AI 建议版本', 'check');
+    }, 1400);
   });
   $('#sync-finalize')!.addEventListener('click', () => {
     if (!state.safeMode) { toast('安全模式已关闭：已直接回写代码', 'check'); return; }
+    captureVersion('finalize', ['来源接线已并入定稿版本']);
     toast('已生成定稿变更清单，等待你逐层确认', 'shield-check');
   });
 
@@ -734,8 +876,9 @@ function bindStatic() {
 
   document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
     item.addEventListener('click', () => {
-      if (item.dataset.nav === 'sandbox') return;
-      toast('演示版仅开放“沙盘视图”，其余视图占位', 'info');
+      const nav = item.dataset.nav as SubViewTab;
+      if (nav === 'sandbox') showSandbox();
+      else openSubView(nav);
       closeSidebar();
     }));
 
@@ -764,7 +907,7 @@ nodesLayer.addEventListener('pointerdown', (e) => {
     offY: (e.clientY - viewport.getBoundingClientRect().top - state.panY) / state.zoom - state.pos.get(id)!.y,
     moved: false,
   };
-  nodeEl.setPointerCapture(e.pointerId);
+  try { nodeEl.setPointerCapture(e.pointerId); } catch { /* selectNode 已重建 DOM，指针移除后捕获无意义 */ }
 });
 nodesLayer.addEventListener('pointermove', (e) => {
   const d = state.dragging;
@@ -885,5 +1028,12 @@ function closeSidebar() { $('#sidebar')!.classList.remove('is-open'); $('#backdr
 function init() {
   bindStatic();
   loadProject(sources[0].project, true);
+  // 基线版本：当前真实 DSL 快照，作为版本历史的第一条
+  state.versions.push({
+    name: 'v1', time: fmtTime(Date.now()), ts: Date.now(), source: 'baseline',
+    nodeCount: countNodes(state.project.root), viewCount: 1 + subtreeCount(state.project.root),
+    changes: ['基线快照：真实 design-canvas DSL 归一化导入'],
+  });
+  updateSideBadges();
 }
 init();

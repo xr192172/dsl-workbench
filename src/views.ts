@@ -1,0 +1,202 @@
+/* ============================================================
+   views —— 左侧导航子视图的渲染积木（版本历史 / 问题清单 / DSL 源码 / 同步记录）
+   · 纯渲染：只吃数据、吐 HTML + 绑定，不持有状态
+   · 契约：入参 SubViewContext（由胶水层 main.ts 组装），含版本栈与同步日志
+   ============================================================ */
+import type { IRView } from './ir/types';
+import type { Registry, RegistryIssue, Consumer } from './registry';
+import { buildRegistry } from './registry';
+
+export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync';
+
+export interface VersionEntry {
+  name: string;          // v1 / v2 ...
+  time: string;          // 展示用时间
+  ts: number;
+  source: 'baseline' | 'finalize' | 'ai';
+  nodeCount: number;     // 含子图的节点总数
+  viewCount: number;     // 视图数（顶层 + 子图）
+  changes: string[];     // 变更说明（真实 sourceOverrides / 事件驱动的变更）
+}
+
+export interface SyncEntry {
+  id: string;
+  time: string;
+  ts: number;
+  kind: 'finalize' | 'ai' | 'source-add' | 'source-remove' | 'source-reset' | 'issue' | 'data';
+  icon: string;
+  text: string;
+}
+
+export interface SubViewContext {
+  projectTitle: string;
+  view: IRView;          // 当前视图（source 视图展示它）
+  reg: Registry;         // 当前视图注册表
+  sourceOverrides: Map<string, Consumer[]>;
+  versions: VersionEntry[];
+  log: SyncEntry[];
+}
+
+/* ================= 工具 ================= */
+function esc(s: unknown): string {
+  return String(s ?? '').replace(/[&<>"]/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;');
+}
+// 展开整棵视图树（顶层 + 所有子图），用于统计与问题聚合
+function allViews(root: IRView): { view: IRView; depth: number }[] {
+  const out: { view: IRView; depth: number }[] = [];
+  const walk = (v: IRView, d: number) => {
+    out.push({ view: v, depth: d });
+    v.nodes.forEach((n) => { if (n.children) walk(n.children, d + 1); });
+  };
+  walk(root, 0);
+  return out;
+}
+export function countNodes(root: IRView): number {
+  let c = 0;
+  const walk = (v: IRView) => {
+    c += v.nodes.length;
+    v.nodes.forEach((n) => { if (n.children) walk(n.children); });
+  };
+  walk(root);
+  return c;
+}
+
+/* ================= 问题清单 ================= */
+interface AggIssue { tag: string; tagCls: string; title: string; desc: string; node?: string; severe: boolean }
+function collectIssues(root: IRView): AggIssue[] {
+  const out: AggIssue[] = [];
+  allViews(root).forEach(({ view }) => {
+    // 注册表校验问题（悬空 / 重名 / 无产出者）
+    buildRegistry(view).issues.forEach((i: RegistryIssue) => out.push({
+      tag: i.tag, tagCls: i.tagCls, title: i.title, desc: i.desc, severe: i.tag === '悬空',
+    }));
+    // 节点注记问题（annotations）
+    view.nodes.forEach((n) => {
+      const nodeLabel = n.label || n.id;
+      (n.panel?.issues || []).forEach((iss) => out.push({
+        tag: iss.tag || '注记', tagCls: iss.tagCls || 'dslw-badge-warn',
+        title: iss.title, desc: iss.desc, node: nodeLabel, severe: !!iss.severe,
+      }));
+    });
+  });
+  return out;
+}
+export function issuesCount(root: IRView): number {
+  return collectIssues(root).length;
+}
+
+/* ================= 版本历史 ================= */
+function historyHtml(v: VersionEntry): string {
+  const kindBadge = v.source === 'baseline'
+    ? '<span class="dslw-badge dslw-badge-gray">基线</span>'
+    : v.source === 'ai'
+      ? '<span class="dslw-badge dslw-badge-info">AI 建议</span>'
+      : '<span class="dslw-badge dslw-badge-dark">定稿</span>';
+  const changes = v.changes.length
+    ? `<div class="dslw-sv-vchanges">${v.changes.map((c) => `<span class="dslw-sv-vchange"><i data-lucide="dot"></i>${esc(c)}</span>`).join('')}</div>`
+    : `<div class="dslw-sv-vnone">无结构变更（纯数据流/来源调整不含）</div>`;
+  return `<details class="dslw-sv-ver" ${v.source === 'finalize' ? 'open' : ''}>
+    <summary class="dslw-sv-verhead">
+      <b>${esc(v.name)}</b>${kindBadge}
+      <span class="dslw-sv-vstats">${v.viewCount} 视图 · ${v.nodeCount} 节点</span>
+      <span class="dslw-sv-vtime">${esc(v.time)}</span>
+    </summary>
+    ${changes}
+  </details>`;
+}
+export function historyHtmlAll(ctx: SubViewContext): string {
+  if (!ctx.versions.length) return `<div class="dslw-empty">暂无版本记录</div>`;
+  return ctx.versions.map(historyHtml).join('');
+}
+
+/* ================= DSL 源码 ================= */
+// 归一化为可 JSON 序列化的视图快照（去掉运行时无关字段）
+function viewSnapshot(v: IRView): Record<string, unknown> {
+  return {
+    id: v.id, label: v.label, layout: v.layout,
+    width: v.width, height: v.height,
+    nodes: v.nodes.map((n) => ({
+      id: n.id, label: n.label, role: n.role, type: n.type, layer: n.layer,
+      status: n.status, x: n.x, y: n.y, w: n.w, h: n.h,
+      accent: n.style?.accent,
+      shapes: n.shapes, subViewCount: n.children?.nodes.length ?? 0,
+    })),
+    edges: v.edges.map((e) => ({ id: e.id, from: e.from, to: e.to, label: e.label, kind: e.kind })),
+  };
+}
+function sourceStats(ctx: SubViewContext): string {
+  const vs = allViews(ctx.view);
+  const flowEdges = vs.reduce((s, { view }) => s + view.edges.filter((e) => e.kind !== 'contains').length, 0);
+  return `
+    <div class="dslw-sv-stat"><b>${countNodes(ctx.view)}</b>节点</div>
+    <div class="dslw-sv-stat"><b>${vs.length}</b>视图</div>
+    <div class="dslw-sv-stat"><b>${flowEdges}</b>数据流边</div>
+    <div class="dslw-sv-stat"><b>${ctx.reg.nameCount}</b>数据名</div>`;
+}
+export function sourceHtmlAll(ctx: SubViewContext): string {
+  const json = JSON.stringify(viewSnapshot(ctx.view), null, 2);
+  return `
+    <div class="dslw-sv-stats">${sourceStats(ctx)}</div>
+    <div class="dslw-sv-codetool">
+      <span class="dslw-sv-codetitle"><i data-lucide="file-json"></i>IR 归一化快照 · ${esc(ctx.view.label || '当前视图')}</span>
+      <button class="dslw-sv-btn" id="sv-copy"><i data-lucide="copy"></i>复制</button>
+    </div>
+    <pre class="dslw-sv-code">${esc(json)}</pre>`;
+}
+
+/* ================= 同步记录 ================= */
+function syncIcon(k: SyncEntry['kind']): string {
+  return k === 'finalize' ? 'shield-check'
+    : k === 'ai' ? 'sparkles'
+    : k === 'source-add' ? 'plug-zap'
+    : k === 'source-remove' ? 'unplug'
+    : k === 'source-reset' ? 'rotate-ccw'
+    : k === 'data' ? 'database' : 'message-square';
+}
+export function syncHtmlAll(ctx: SubViewContext): string {
+  if (!ctx.log.length) return `<div class="dslw-empty">暂无同步记录 —— 接线来源、定稿同步、切换数据源都会记录在这里</div>`;
+  return ctx.log.slice().reverse().map((e) => `
+    <div class="dslw-sv-sync" data-kind="${e.kind}">
+      <span class="dslw-sv-synci"><i data-lucide="${syncIcon(e.kind) || e.icon}"></i></span>
+      <div class="dslw-sv-synct">${esc(e.text)}</div>
+      <span class="dslw-sv-synctime">${esc(e.time)}</span>
+    </div>`).join('');
+}
+
+/* ================= 头部 + 面板（积木层只负责数据，不碰导航切换） ================= */
+export const subViewMeta: Record<Exclude<SubViewTab, 'sandbox'>, { title: string; icon: string; hint: string; tab: string }> = {
+  history: { title: '版本历史', icon: 'history', hint: '定稿同步会产生新版本；当前项目基于真实 DSL 快照', tab: 'history' },
+  issues: { title: '问题清单', icon: 'alert-circle', hint: '注册表两规则校验 + 节点注记，跨全部子图层聚合', tab: 'issues' },
+  source: { title: 'DSL 源码', icon: 'code-2', hint: '展示当前视图归一化（normalize）后的 IR 快照', tab: 'source' },
+  sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
+};
+export function headerHtml(tab: Exclude<SubViewTab, 'sandbox'>, ctx: SubViewContext): string {
+  const meta = subViewMeta[tab];
+  return `
+    <div class="dslw-sv-head">
+      <i data-lucide="${meta.icon}"></i>
+      <div>
+        <div class="dslw-sv-title">${meta.title}<span class="dslw-sv-proj">${esc(ctx.projectTitle)}</span></div>
+        <div class="dslw-sv-hint">${meta.hint}</div>
+      </div>
+    </div>`;
+}
+export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
+  let body = '';
+  if (tab === 'history') body = historyHtmlAll(ctx);
+  else if (tab === 'issues') {
+    const list = collectIssues(ctx.view);
+    body = list.length
+      ? `<div class="dslw-sv-count">共 <b>${list.length}</b> 项待处理</div>` + list.map((i) => `
+        <div class="dslw-sv-issue ${i.severe ? 'severe' : ''}">
+          <div class="dslw-sv-ihead"><span class="dslw-badge ${esc(i.tagCls)}">${esc(i.tag)}</span>${i.node ? `<span class="dslw-sv-inode">${esc(i.node)}</span>` : ''}</div>
+          <div class="dslw-sv-ititle">${esc(i.title)}</div>
+          <div class="dslw-sv-idesc">${esc(i.desc)}</div>
+        </div>`).join('')
+      : `<div class="dslw-empty">✓ 未发现结构问题 —— 注册表两条规则校验通过，无节点注记</div>`;
+  }
+  else if (tab === 'source') body = sourceHtmlAll(ctx);
+  else body = syncHtmlAll(ctx);
+  return `${headerHtml(tab as Exclude<SubViewTab, 'sandbox'>, ctx)}<div class="dslw-sv-body">${body}</div>`;
+}

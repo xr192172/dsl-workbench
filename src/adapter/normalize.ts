@@ -114,7 +114,7 @@ function toIRNode(
     x: n.x ?? 0, y: n.y ?? 0,
     w: n.width ?? 160, h: n.height ?? 44,
     hasPos: n.x !== undefined && n.y !== undefined,
-    style: n.style ? { bg: n.style.bg, color: n.style.color, border: n.style.border, radius: n.style.borderRadius } : undefined,
+    style: n.style?.bg ? { accent: n.style.bg } : undefined,
     shapes: n.shapes ? { in: n.shapes.in ? JSON.stringify(n.shapes.in, null, 2) : undefined, out: n.shapes.out ? JSON.stringify(n.shapes.out, null, 2) : undefined } : undefined,
     children: n.sub_dsl ? buildSubDsl(n.sub_dsl) : kidsView,
     panel,
