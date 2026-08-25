@@ -233,6 +233,15 @@ function probeHtmlAll(ctx: SubViewContext): string {
     const obs = probe.observed
       ? `<div class="dslw-sv-idesc">入：${probe.observed.input.join('、') || '—'}　出：${probe.observed.output.join('、') || '—'}</div>`
       : `<div class="dslw-sv-idesc">尚未运行观测 —— 点「运行观测」看这一张卡的数据名流量</div>`;
+    const ev = probe.lastEvent;
+    const evHtml = ev
+      ? `<div class="dslw-sv-ievent ${ev.outcome === 'panic' ? 'panic' : ev.outcome === 'error' ? 'error' : 'ok'}">事件：
+          ${ev.outcome === 'ok' ? `<span>✓ ${esc(ev.label || '正常')}</span>`
+            : ev.outcome === 'panic' ? `<span>✗ panic · ${esc(ev.label || '')}</span>`
+            : `<span>△ ${esc(ev.errorCode || '')} · ${esc(ev.label || '')}</span>`}
+          ${ev.severity === 'unexpected' ? '<span class="dslw-badge dslw-badge-warn">疑似 bug</span>' : ''}
+        </div>`
+      : '';
     return `<div class="dslw-sv-issue ${residual ? 'severe' : ''}" style="${residual ? 'border-left-color:var(--dslw-warning);' : ''}">
       <div class="dslw-sv-ihead">
         <span class="dslw-badge ${residual ? 'dslw-badge-warn' : 'dslw-badge-dark'}">${residual ? '残留 · 待拔' : '运行中'}</span>
@@ -241,11 +250,15 @@ function probeHtmlAll(ctx: SubViewContext): string {
       </div>
       <div class="dslw-sv-ititle">观测 <b style="color:${residual ? 'var(--dslw-warning-text)' : 'var(--dslw-brand)'}">${probe.runs}</b> 次${residual ? '<span style="color:var(--dslw-warning-text)">（超阈值，疑似忘拔）</span>' : ''}</div>
       ${obs}
+      ${evHtml}
       <div class="dslw-probe-acts">
         <button class="dslw-sv-btn" data-probe-run="${probe.id}"><i data-lucide="play"></i>运行观测</button>
         <button class="dslw-sv-btn" data-probe-remove="${probe.id}"><i data-lucide="eye-off"></i>拔除</button>
       </div>
     </div>`;
   }).join('');
-  return stats + rows;
+  const batchBtn = residuals.length > 0
+    ? `<button class="dslw-sv-btn dslw-batch-clean" data-probe-remove-residual><i data-lucide="broom"></i>一键拔除全部残留<small>（${residuals.length}）</small></button>`
+    : `<div class="dslw-sv-idesc" style="margin-top:6px;">✓ 无残留探针 —— 埋点均已在阈值内收尾</div>`;
+  return stats + batchBtn + rows;
 }

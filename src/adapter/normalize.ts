@@ -7,7 +7,7 @@
    · annotations → 问题清单；semantic.files → 代码面板；shapes → 输入输出
    ============================================================ */
 import type {
-  IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus,
+  IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus, IRNodeRuntime, RuntimeTraceStep,
 } from '../ir/types';
 
 /* —— 原始 DSL 的宽松类型（以 conveyor.json 为准）—— */
@@ -28,6 +28,7 @@ interface RawDsl {
   geometry: RawGeo;
   semantic?: { files?: Array<{ id: string; path: string; responsibility: string; expected_apis?: Array<{ signature: string }>; expected_deps?: string[] }> };
   annotations?: Array<{ id?: string; target_id?: string; text?: string; author?: string }>;
+  animations_v2?: { flows?: any[] };
 }
 
 /* —— 工具 —— */
@@ -201,10 +202,57 @@ export function normalizeProject(raw: RawDsl): IRProject {
   } else {
     root = { id: 'empty', label: '空', width: 1200, height: 700, layout: 'empty', nodes: [], edges: [] };
   }
+  // 附上真实运行事件（animations_v2.flows → 节点 runtime：真实数据名 + 可重放轨迹）
+  enrichRuntime(raw, root);
   return { id: raw.id || 'proj', title: raw.title || '未命名项目', status: raw.status || 'draft', root, datasource: 'design-canvas DSL' };
 }
 function topSpan(nodes: IRNode[]): number {
   let max = 0;
   nodes.forEach((n) => { max = Math.max(max, n.y + n.h + 40); });
   return max;
+}
+
+/* ================= 运行时（局部探针数据源） ================= */
+// 从 flows.value.fields 提炼"真实数据名"：递归找到第一处带 properties 的对象返回键名
+function dataNameKeys(fields: any): string[] {
+  if (!fields || typeof fields !== 'object') return [];
+  if (fields.properties && typeof fields.properties === 'object') return Object.keys(fields.properties);
+  if (fields.items) return dataNameKeys(fields.items);
+  return [];
+}
+// 把 mock_results + errors + branches 重组成可重放的真实运行轨迹
+function buildTrace(f: any): RuntimeTraceStep[] {
+  const handler = f.handler || {};
+  const errorByCode: Record<string, any> = {};
+  (handler.errors || []).forEach((e: any) => { errorByCode[e.type] = e; });
+  const okStep = (f.branches || []).find((b: any) => b.condition === 'else');
+  return (f.mock_results || []).map((m: any): RuntimeTraceStep => {
+    if (m.panic === true) {
+      const e = errorByCode['panic'];
+      return { outcome: 'panic', severity: 'unexpected', errorCode: 'panic', label: e?.log || 'panic — 潜在 bug' };
+    }
+    if (m.error && m.error.code) {
+      const e = errorByCode[m.error.code];
+      return { outcome: 'error', errorCode: m.error.code, severity: e?.severity || 'expected', label: e?.log || `错误 ${m.error.code}` };
+    }
+    return { outcome: 'ok', severity: 'expected', label: okStep?.value?.label || '正常' };
+  });
+}
+// 把 animations_v2.flows 归一化到节点上：真实产出/接收数据名 + 异常轨迹
+function enrichRuntime(dsl: RawDsl, root: IRView) {
+  const flows = dsl.animations_v2?.flows || [];
+  if (!flows.length) return;
+  const byId = new Map<string, IRNode>();
+  const walk = (v: IRView) => { v.nodes.forEach((n) => { byId.set(n.id, n); if (n.children) walk(n.children); }); };
+  walk(root);
+  const rt = new Map<string, IRNodeRuntime>();
+  const cur = (id: string): IRNodeRuntime => { let r = rt.get(id); if (!r) { r = {}; rt.set(id, r); } return r; };
+  const uniq = (a: string[], b: string[]) => Array.from(new Set([...(a || []), ...b]));
+  flows.forEach((f: any) => {
+    const names = dataNameKeys(f.value?.fields);
+    if (f.from) { const r = cur(f.from); if (f.handler?.api) r.api = f.handler.api; if (names.length) r.emits = uniq(r.emits || [], names); }
+    if (f.to && f.to !== f.from) { const r = cur(f.to); if (names.length) r.receives = uniq(r.receives || [], names); }
+    if (Array.isArray(f.mock_results)) { const t = buildTrace(f); if (t.length) cur(f.from).trace = t; }
+  });
+  rt.forEach((r, id) => { const n = byId.get(id); if (n) n.runtime = r; });
 }

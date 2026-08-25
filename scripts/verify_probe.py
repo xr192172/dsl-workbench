@@ -71,6 +71,10 @@ with sync_playwright() as p:
     print("[probe-view] probe cards =", n_probe_cards)
     print("[probe-view] stats =", stat_txt)
     print("[probe-view] residual marks =", residual_badge)
+    # 新增：一键收尾残留按钮 + 真实运行事件行
+    batch_btn = pg.locator("#subview [data-probe-remove-residual]").count()
+    ev_row = pg.locator("#subview .dslw-sv-ievent").count()
+    print("[probe-view] batch-clean button =", batch_btn, "| lastEvent row =", ev_row)
     pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_probeview.png")
 
     # —— 问题清单应包含「残留探针」 ——

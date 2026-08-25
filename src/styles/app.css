@@ -1005,6 +1005,19 @@ button { font-family: inherit; }
 }
 .dslw-sv-btn:hover { background: var(--dslw-muted); color: var(--dslw-foreground); }
 .dslw-sv-btn svg { width: 13px; height: 13px; }
+.dslw-sv-btn.dslw-batch-clean {
+  width: 100%; justify-content: center; margin-bottom: 12px;
+  background: var(--dslw-muted); border-color: var(--dslw-warning);
+  color: var(--dslw-warning-text); font-weight: 600;
+}
+.dslw-sv-btn.dslw-batch-clean:hover { background: var(--dslw-warning); color: #fff; }
+.dslw-sv-ievent {
+  font-size: 11.5px; margin-top: 6px; padding: 6px 8px; border-radius: 6px;
+  background: var(--dslw-muted); line-height: 1.5; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+}
+.dslw-sv-ievent.ok { border-left: 3px solid #22c55e; }
+.dslw-sv-ievent.error { border-left: 3px solid var(--dslw-warning); }
+.dslw-sv-ievent.panic { border-left: 3px solid var(--dslw-danger, #ef4444); }
 .dslw-sv-code {
   background: var(--dslw-muted); border-radius: 10px; padding: 14px; margin: 0;
   font-family: var(--dslw-font-mono); font-size: 12px; line-height: 1.6;

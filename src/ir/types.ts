@@ -7,6 +7,21 @@
 export type IRStatus = 'ok' | 'warn' | 'info' | 'gray' | 'focus';
 export type IRLayer = 'main' | 'detail';
 
+// —— 运行时(局部探针数据源)：来自 DSL 的 animations_v2.flows ——
+// 端口形状标签是"静态契约"；runtime 是"真跑起来会流过什么数据、可能出什么异常"
+export interface RuntimeTraceStep {
+  outcome: 'ok' | 'error' | 'panic';
+  label?: string;          // 人友好的观测描述
+  errorCode?: string;
+  severity?: 'expected' | 'unexpected';  // unexpected = 疑似 bug，自动埋 LLM 探针
+}
+export interface IRNodeRuntime {
+  api?: string;            // 该卡暴露的运行接口（如 Compose / L0Content / Format）
+  emits?: string[];        // 该卡真实产出的数据名（flows.value.fields 字段名）
+  receives?: string[];     // 流入该卡的数据名
+  trace?: RuntimeTraceStep[];  // 可重放的运行事件序列（仅带 mock_results 的流）
+}
+
 // 一个"视图"= 一块可渲染的画布（顶层 或 某个容器的细分子图）
 export interface IRView {
   id: string;
@@ -37,6 +52,8 @@ export interface IRNode {
   style?: { accent?: string };
   // 端口数据形状（序列化为 "in/out" 描述，供 io 面板）
   shapes?: { in?: string; out?: string };
+  // 运行时（真实运行事件 / 数据名 / 异常轨迹：探针观测的数据源）
+  runtime?: IRNodeRuntime;
   // 细分：点进去就是它的子图（"细分展开顶层"）
   children?: IRView;
   panel?: IRPanel;

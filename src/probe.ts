@@ -17,6 +17,8 @@ export interface Probe {
   oneShot?: boolean;     // 用完即拔：跑一次自动消失
   // 最近一次运行观测：该卡入/出数据名流量
   observed?: { input: string[]; output: string[] };
+  // 最近一次观测到的真实运行事件（来自节点 runtime.trace，非模拟）
+  lastEvent?: { outcome: 'ok' | 'error' | 'panic'; label?: string; errorCode?: string; severity?: 'expected' | 'unexpected' };
 }
 
 // 残留判据：超过阈值次运行仍未拔除 = 疑似 LLM 遗忘埋点

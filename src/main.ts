@@ -315,28 +315,79 @@ function toggleProbe(nodeId: string) {
   renderSubviewInto();
   updateSideBadges();
 }
-// 模拟一次"运行观测"：给出该卡消费/产出的数据名（演示；真实探针接 design-canvas events）
+// 全项目(含子图)按 id 找节点，供探针读取真实 runtime
+function findNodeById(id: string): IRNode | undefined {
+  const walk = (v: IRView): IRNode | undefined => {
+    for (const n of v.nodes) { if (n.id === id) return n; if (n.children) { const f = walk(n.children); if (f) return f; } }
+    return undefined;
+  };
+  return walk(state.project.root);
+}
+// LLM 自动触发埋点：运行轨迹里出现 unexpected(疑似 bug) 的卡，自动挂 LLM 探针防忘拔
+function seedAutoProbes() {
+  const walk = (v: IRView) => v.nodes.forEach((n) => {
+    if (n.runtime?.trace?.some((s) => s.severity === 'unexpected') && !state.probes.some((p) => p.nodeId === n.id)) {
+      state.probes.push({
+        id: `pr${++state.probeSeq}`, nodeId: n.id, nodeLabel: n.label,
+        viewId: v.id, addedAt: Date.now(), addedAtStr: fmtTime(Date.now()),
+        addedBy: 'llm', runs: 0,
+      });
+      pushLog('probe-add', `LLM 自动埋探针：${n.label} · 运行轨迹含 unexpected（疑似 bug，@埋点忘拔自检）`);
+    }
+    if (n.children) walk(n.children);
+  });
+  walk(state.project.root);
+}
+// 运行一次"观测"：读取该卡的真实 runtime 数据名 + 沿真实轨迹推进汇报本次事件
 function runProbe(probeId: string) {
   const probe = state.probes.find((p) => p.id === probeId);
   if (!probe) return;
-  const view = (state.stack.find((v) => v.id === probe.viewId) || currentView());
-  const flow = view.edges.filter((e) => e.kind === 'flow' || e.kind === 'cross');
-  const byId = new Map(view.nodes.map((x) => [x.id, x]));
-  const input = flow.filter((e) => e.to === probe.nodeId)
-    .map((e) => byId.get(e.from)?.label || e.from)
-    .filter((v, i, a) => a.indexOf(v) === i);
-  const output = flow.filter((e) => e.from === probe.nodeId)
-    .map((e) => byId.get(e.to)?.label || e.to)
-    .filter((v, i, a) => a.indexOf(v) === i);
+  const n = findNodeById(probe.nodeId);
+  const rt = n?.runtime;
+  let input: string[] = [];
+  let output: string[] = [];
+  if (rt && (rt.receives?.length || rt.emits?.length)) {
+    input = rt.receives || [];
+    output = rt.emits || [];
+  } else {
+    // 无 runtime 数据名的卡，退回用边邻居标签描述流量
+    const view = (state.stack.find((v) => v.id === probe.viewId) || currentView());
+    const flow = view.edges.filter((e) => e.kind === 'flow' || e.kind === 'cross');
+    const byId = new Map(view.nodes.map((x) => [x.id, x]));
+    input = flow.filter((e) => e.to === probe.nodeId)
+      .map((e) => byId.get(e.from)?.label || e.from)
+      .filter((v, i, a) => a.indexOf(v) === i);
+    output = flow.filter((e) => e.from === probe.nodeId)
+      .map((e) => byId.get(e.to)?.label || e.to)
+      .filter((v, i, a) => a.indexOf(v) === i);
+  }
   probe.runs += 1;
   probe.observed = { input, output };
+  // 真实可重放轨迹：按已观测次数循环推进（一圈结束回到开头继续），汇报本次事件
+  if (rt?.trace?.length) probe.lastEvent = rt.trace[(probe.runs - 1) % rt.trace.length];
+  const ev = probe.lastEvent;
+  const evNote = ev
+    ? (ev.outcome === 'ok' ? `✓ ${ev.label}` : ev.outcome === 'panic' ? `✗ panic · ${ev.label}` : `△ ${ev.errorCode} · ${ev.label}`)
+    : '';
   pushLog(isResidual(probe) ? 'probe-residual' : 'probe-run',
-    `${probe.nodeLabel}：第 ${probe.runs} 次观测 · 入 ${input.length} 出 ${output.length}${isResidual(probe) ? '（已超阈，疑似忘拔）' : ''}`);
+    `${probe.nodeLabel}：第 ${probe.runs} 次观测 · 入 ${input.join('、') || '—'} 出 ${output.join('、') || '—'}` + (evNote ? ` · ${evNote}` : '') + (isResidual(probe) ? '（已超阈，疑似忘拔）' : ''));
   renderNodes();
   if (state.selectedId === probe.nodeId) renderPanel();
   renderSubviewInto();
   updateSideBadges();
-  toast(`探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}`, 'activity');
+  toast(`探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}` + (evNote ? ` | ${evNote}` : ''), 'activity');
+}
+// 一键收尾残留：批量拔除所有超阈值未拔的探针
+function batchRemoveResidual() {
+  const removed = state.probes.filter(isResidual);
+  if (!removed.length) return;
+  state.probes = state.probes.filter((p) => !isResidual(p));
+  pushLog('probe-remove', `一键收尾：拔除 ${removed.length} 个残留探针（${removed.map((r) => r.nodeLabel).join('、')}）`);
+  toast(`已拔除 ${removed.length} 个残留探针`, 'broom');
+  renderNodes();
+  renderSubviewInto();
+  updateSideBadges();
+  if (state.selectedId && removed.some((r) => r.nodeId === state.selectedId)) renderPanel();
 }
 function removeProbe(probeId: string) {
   const p = state.probes.find((x) => x.id === probeId);
@@ -541,6 +592,7 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.crumbs = [];
   state.selectedId = '';
   state.pos = new Map(p.root.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
+  seedAutoProbes(); // LLM 自动埋点：运行轨迹含 unexpected 的卡默认挂探针
   renderAll();
   applyViewMode('global');
   $(`.dslw-project-name`)!.textContent = p.title;
@@ -970,14 +1022,16 @@ function bindStatic() {
     if (state.selectedId !== nodeId) selectNode(nodeId, { suppressToast: true });
     openSourceEditor(nodeId);
   });
-  // 局部埋点：埋/拔（卡片与面板共用 data-probe-toggle）+ 运行观测 + 台账里拔除
+  // 局部埋点：埋/拔（卡片与面板共用 data-probe-toggle）+ 运行观测 + 台账里拔除/一键收尾
   document.addEventListener('click', (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-toggle]');
     const r = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-run]');
     const rm = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-remove]');
+    const rmr = (e.target as HTMLElement).closest<HTMLElement>('[data-probe-remove-residual]');
     if (t) { e.stopPropagation(); toggleProbe(t.dataset.probeToggle!); }
     else if (r) { e.stopPropagation(); runProbe(r.dataset.probeRun!); }
     else if (rm) { e.stopPropagation(); removeProbe(rm.dataset.probeRemove!); }
+    else if (rmr) { e.stopPropagation(); batchRemoveResidual(); }
   });
   srcBackdrop.addEventListener('click', closeSourceEditor);
 
