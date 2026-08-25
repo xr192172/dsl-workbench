@@ -12,7 +12,7 @@ import type {
 } from './ir/types';
 import { sources } from './data/sources';
 import { buildRegistry, inSources } from './registry';
-import type { Registry, DataName, RegistryIssue } from './registry';
+import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -43,6 +43,9 @@ const state = {
   safeMode: true,
   registryOpen: false,
   reg: null as Registry | null,
+  // V2 · 来源语义编辑：语义层改来源（不碰连线），本地覆盖 DSL 解析结果
+  sourceOverrides: new Map<string, Consumer[]>(),
+  srcEditOpen: false,
   pos: new Map<string, { x: number; y: number }>(),
   heights: new Map<string, number>(),
   project: sources[0].project,
@@ -123,6 +126,18 @@ const statusKindOf: Record<IRStatus, string> = { ok: 'ok', warn: 'warn', info: '
 /* ================= V2 · 数据名匹配（免连线） ================= */
 function producerOf(n: IRNode) { return state.reg?.names.find((d) => d.key === n.id) ?? null; }
 function consumersOf(n: IRNode) { return state.reg ? inSources(state.reg, n.id) : []; }
+// 来源 = 本地的语义编辑覆盖；无覆盖则退回 DSL 解析
+function effectiveSources(n: IRNode): Consumer[] {
+  return state.sourceOverrides.get(n.id) ?? consumersOf(n);
+}
+// 谁在消费"我"（埋点出边；以有效来源为准）
+function fedByMe(n: IRNode): IRNode[] {
+  return currentView().nodes.filter((x) => x.id !== n.id && effectiveSources(x).some((s) => s.id === n.id));
+}
+// 可供选择的来源 = 注册表已产出的数据名（②有出才有入 在选项层过滤）
+function candidateProducers() {
+  return (state.reg?.names ?? []).map((d) => ({ id: d.producer.id, label: d.producer.label, name: d.name }));
+}
 
 /* ================= 沙盘节点 ================= */
 function nodeHtml(n: IRNode): string {
