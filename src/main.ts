@@ -14,7 +14,7 @@ import { sources } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
 import {
-  renderSubview, countNodes, issuesCount,
+  renderSubview, countNodes, issuesCount, contractDiffHtml,
 } from './views';
 import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './views';
 import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
@@ -469,6 +469,37 @@ function removeProbe(probeId: string) {
   renderSubviewInto();
   renderNodes();
   updateSideBadges();
+}
+
+/* ================= 版本历史：运行时契约快照 + 两版差异对比 ================= */
+// 把当前运行时契约快照成一个「定稿」新版本，沉到版本历史供两版 diff
+function snapshotContract() {
+  const next = state.versions.length + 1;
+  const name = `v${next}`;
+  state.versions.push({
+    name, time: fmtTime(Date.now()), ts: Date.now(), source: 'finalize',
+    nodeCount: countNodes(state.project.root), viewCount: 1 + subtreeCount(state.project.root),
+    changes: [`快照运行时契约：${state.contract.length} 张功能卡归档`],
+    contract: structuredClone(state.contract), // 深拷贝，避免后续探针回写污染快照
+  });
+  const learned = state.contract.filter((c) => c.evidence > 0).length;
+  pushLog('finalize', `定稿快照 ${name}：运行时契约 ${state.contract.length} 张（其中 ${learned} 张已探针观测回写）`);
+  toast(`已快照当前运行时契约 → ${name}`, 'camera');
+  updateSideBadges();
+  renderSubviewInto();
+  icons();
+}
+// 读取版本历史里选中的两份快照，渲染差异到对比区
+function runContractDiff() {
+  const aSel = $('#sv-cmp-a') as HTMLSelectElement | null;
+  const bSel = $('#sv-cmp-b') as HTMLSelectElement | null;
+  const out = $('#sv-cmp-out');
+  if (!aSel || !bSel || !out) return;
+  const va = state.versions.find((v) => v.ts === Number(aSel.value));
+  const vb = state.versions.find((v) => v.ts === Number(bSel.value));
+  if (!va || !vb) { out.innerHTML = `<div class="dslw-sv-cmphint">所选版本缺契约快照。</div>`; return; }
+  out.innerHTML = contractDiffHtml(va.contract || [], vb.contract || []);
+  icons();
 }
 
 /* ================= 沙盘节点 ================= */
@@ -1123,6 +1154,13 @@ function bindStatic() {
     else if (rm) { e.stopPropagation(); removeProbe(rm.dataset.probeRemove!); }
     else if (rmr) { e.stopPropagation(); batchRemoveResidual(); }
   });
+  // 版本历史：快照当前运行时契约 + 两版本契约 diff
+  document.addEventListener('click', (e) => {
+    const snap = (e.target as HTMLElement).closest<HTMLElement>('#sv-snap');
+    const cmp = (e.target as HTMLElement).closest<HTMLElement>('#sv-cmp-btn');
+    if (snap) { e.stopPropagation(); snapshotContract(); }
+    else if (cmp) { e.stopPropagation(); runContractDiff(); }
+  });
   srcBackdrop.addEventListener('click', closeSourceEditor);
 
   document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
@@ -1300,6 +1338,7 @@ function init() {
     name: 'v1', time: fmtTime(Date.now()), ts: Date.now(), source: 'baseline',
     nodeCount: countNodes(state.project.root), viewCount: 1 + subtreeCount(state.project.root),
     changes: ['基线快照：真实 design-canvas DSL 归一化导入'],
+    contract: structuredClone(state.contract), // 基线契约快照，供版本差异对比
   });
   updateSideBadges();
 }

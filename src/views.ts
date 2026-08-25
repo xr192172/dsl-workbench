@@ -9,6 +9,7 @@ import { buildRegistry } from './registry';
 import type { Probe } from './probe';
 import { isResidual, RESIDUAL_THRESHOLD } from './probe';
 import type { ContractEntry } from './contract';
+import { diffContract } from './contract';
 
 export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe' | 'contract';
 
@@ -20,6 +21,7 @@ export interface VersionEntry {
   nodeCount: number;     // 含子图的节点总数
   viewCount: number;     // 视图数（顶层 + 子图）
   changes: string[];     // 变更说明（真实 sourceOverrides / 事件驱动的变更）
+  contract?: ContractEntry[];  // 定稿时点的运行时契约快照（用于版本间差异对比）
 }
 
 export interface SyncEntry {
@@ -130,7 +132,65 @@ function historyHtml(v: VersionEntry): string {
 }
 export function historyHtmlAll(ctx: SubViewContext): string {
   if (!ctx.versions.length) return `<div class="dslw-empty">暂无版本记录</div>`;
-  return ctx.versions.map(historyHtml).join('');
+  const snaps = ctx.versions.filter((v) => v.contract);
+  const options = (pick: VersionEntry) => snaps
+    .map((v) => `<option value="${v.ts}" ${v.ts === pick.ts ? 'selected' : ''}>${esc(v.name)} · ${v.source === 'baseline' ? '基线' : v.source === 'ai' ? 'AI' : '定稿'} · ${esc(v.time)}</option>`)
+    .join('');
+  const cmp = snaps.length >= 2
+    ? `<div class="dslw-sv-cmp">
+        <div class="dslw-sv-cmptitle"><i data-lucide="git-compare"></i>运行时契约 · 版本差异对比</div>
+        <div class="dslw-sv-cmprow">
+          <select class="dslw-sv-cmpselect" id="sv-cmp-a">${options(snaps[snaps.length - 2])}</select>
+          <i data-lucide="arrow-right" class="dslw-sv-cmparrow"></i>
+          <select class="dslw-sv-cmpselect" id="sv-cmp-b">${options(snaps[snaps.length - 1])}</select>
+          <button class="dslw-sv-btn dslw-sv-cmpbtn" id="sv-cmp-btn"><i data-lucide="diff"></i>对比</button>
+        </div>
+        <div id="sv-cmp-out"><div class="dslw-sv-cmphint">选两个带契约快照的版本点「对比」，看这版新增/流失了哪些入出数据名、谁变成疑 bug、证据增删。</div></div>
+      </div>`
+    : snaps.length === 1
+      ? `<div class="dslw-sv-cmp"><div class="dslw-sv-cmphint">已有 1 份契约快照（${esc(snaps[0].name)}）。<b>先给当前运行时契约定稿成新版本</b>，即可在版本历史里做两版契约差异对比。</div></div>`
+      : '';
+  const snapBtn = `<button class="dslw-sv-btn dslw-sv-snapbtn" id="sv-snap"><i data-lucide="camera"></i>快照当前运行时契约</button>`;
+  return snapBtn + cmp + ctx.versions.map(historyHtml).join('');
+}
+
+/** 渲染两份契约快照的差异（放在版本历史里） */
+export function contractDiffHtml(before: ContractEntry[], after: ContractEntry[]): string {
+  const rows = diffContract(before, after);
+  if (!rows.length) return `<div class="dslw-sv-cmphint">✓ 两版本运行时契约完全一致 —— 无入出数据名增减、无疑 bug 变化。</div>`;
+  const changed = (arr: string[], sign: string, cls: string) => arr.length
+    ? `<span class="dslw-cv-${cls}">${sign}${esc(arr.join('、'))}</span>`
+    : '';
+  const bugs = rows.filter((r) => r.bugNow).length;
+  const head = `<div class="dslw-sv-stats">
+    <div class="dslw-sv-stat"><b>${rows.length}</b>节点有变化</div>
+    <div class="dslw-sv-stat"><b>${rows.reduce((s, r) => s + r.inputAdd.length + r.outputAdd.length, 0)}</b>数据名新增</div>
+    <div class="dslw-sv-stat"><b>${rows.reduce((s, r) => s + r.inputRem.length + r.outputRem.length, 0)}</b>数据名流失</div>
+    <div class="dslw-sv-stat"><b>${bugs}</b>版本末疑 bug</div>
+  </div>`;
+  const list = rows.map((r) => {
+    const bugChg = r.bugBefore !== r.bugNow
+      ? (r.bugNow ? `<span class="dslw-badge dslw-badge-danger">+疑bug</span>` : `<span class="dslw-badge dslw-badge-gray">−疑bug</span>`)
+      : r.bugNow ? `<span class="dslw-badge dslw-badge-danger">疑bug</span>` : '';
+    const apiChg = r.apiFrom !== r.apiTo
+      ? `<div class="dslw-sv-idesc">接口 ${r.apiFrom ? esc(r.apiFrom) : '—'} → <b>${r.apiTo ? esc(r.apiTo) : '—'}</b></div>` : '';
+    const bugCodes = r.addedBugCodes.length ? `<span class="dslw-badge dslw-badge-danger">新增异常 ${esc(r.addedBugCodes.join('、'))}</span>` : '';
+    const evChg = r.evidenceBefore !== r.evidenceAfter
+      ? `<span class="dslw-sv-cv-ev">观测证据 ${r.evidenceBefore} → ${r.evidenceAfter}</span>` : '';
+    return `<div class="dslw-sv-issue">
+      <div class="dslw-sv-ihead">
+        <span class="dslw-sv-inode">${esc(r.label)}</span>
+        <span style="margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;">${bugChg}${bugCodes}</span>
+      </div>
+      ${apiChg}
+      <div class="dslw-sv-idesc">
+        <span class="dslw-cv-lbl">入</span> ${changed(r.inputAdd, '+', 'add')} ${changed(r.inputRem, '−', 'rem') || '—'}
+        <span class="dslw-cv-lbl">出</span> ${changed(r.outputAdd, '+', 'add')} ${changed(r.outputRem, '−', 'rem') || '—'}
+      </div>
+      ${evChg}
+    </div>`;
+  }).join('');
+  return head + list;
 }
 
 /* ================= DSL 源码 ================= */

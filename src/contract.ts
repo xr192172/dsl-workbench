@@ -70,7 +70,55 @@ function mergeEvent(events: ContractEvent[], ev: ContractEvent): ContractEvent[]
     : [...events, ev];
 }
 
-/** 探针观测自动回写契约：合并入/出数据名 + 记录轨迹事件 + 累加证据 */
+/** 两版本契约的差异行：只对有变化的节点产出，供版本历史对比 */
+export interface ContractDiff {
+  nodeId: string;
+  label: string;
+  inputAdd: string[];   // 本版新增入数据名
+  inputRem: string[];   // 本版流失入数据名
+  outputAdd: string[];
+  outputRem: string[];
+  apiFrom?: string;
+  apiTo?: string;
+  bugBefore: boolean;   // 前一版是否疑 bug
+  bugNow: boolean;      // 本版是否疑 bug
+  addedBugCodes: string[]; // 本版新增的异常轨迹（errorCode/panic）
+  evidenceBefore: number;
+  evidenceAfter: number;
+}
+export function diffContract(before: ContractEntry[], after: ContractEntry[]): ContractDiff[] {
+  const A = new Map(before.map((e) => [e.nodeId, e]));
+  const B = new Map(after.map((e) => [e.nodeId, e]));
+  const ids = new Set<string>([...A.keys(), ...B.keys()]);
+  const rows: ContractDiff[] = [];
+  const set = (arr?: string[]) => new Set(arr || []);
+  const inA = (id: string, n: string) => set(A.get(id)?.input).has(n);
+  for (const id of ids) {
+    const a = A.get(id), b = B.get(id);
+    const inputAdd = (b?.input || []).filter((n) => !inA(id, n));
+    const inputRem = (a?.input || []).filter((n) => !set(b?.input).has(n));
+    const outputAdd = (b?.output || []).filter((n) => !set(a?.output).has(n));
+    const outputRem = (a?.output || []).filter((n) => !set(b?.output).has(n));
+    const bugBefore = !!a && a.events.some((e) => e.severity === 'unexpected');
+    const bugNow = !!b && b.events.some((e) => e.severity === 'unexpected');
+    const addedBugCodes = (b?.events || [])
+      .filter((e) => e.severity === 'unexpected'
+        && !(a?.events || []).some((x) => x.outcome === e.outcome && x.errorCode === e.errorCode && x.label === e.label))
+      .map((e) => e.outcome === 'panic' ? 'panic' : (e.errorCode || e.outcome));
+    const evidenceBefore = a?.evidence || 0, evidenceAfter = b?.evidence || 0;
+    const apiChanged = (a?.api || '') !== (b?.api || '');
+    if (!a || !b || inputAdd.length || inputRem.length || outputAdd.length || outputRem.length
+      || apiChanged || bugBefore !== bugNow || addedBugCodes.length || evidenceBefore !== evidenceAfter) {
+      rows.push({
+        nodeId: id, label: (b?.label || a!.label),
+        inputAdd, inputRem, outputAdd, outputRem,
+        apiFrom: a?.api, apiTo: b?.api, bugBefore, bugNow,
+        addedBugCodes, evidenceBefore, evidenceAfter,
+      });
+    }
+  }
+  return rows;
+}
 export function applyProbeObservation(
   entries: ContractEntry[],
   probe: Probe,

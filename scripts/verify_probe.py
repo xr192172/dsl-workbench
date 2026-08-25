@@ -126,4 +126,24 @@ with sync_playwright() as p:
     print("[sync] entries =", sync_entries)
     pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_sync.png")
 
+    # —— 版本历史：运行时契约快照 + 两版差异对比 ——
+    pg.click('.dslw-nav-item[data-nav="history"]')
+    pg.wait_for_timeout(300)
+    v_before = pg.locator("#subview .dslw-sv-ver").count()
+    # 先注入一条疑似 bug 变更（让两版契约产生可对比差异），再快照 v2
+    pg.evaluate("window.__dslwContract && window.__dslwContract.seedBugDemo ? window.__dslwContract.seedBugDemo() : false")
+    pg.wait_for_timeout(200)
+    pg.locator("#sv-snap").first.click()
+    pg.wait_for_timeout(400)
+    v_after = pg.locator("#subview .dslw-sv-ver").count()
+    snaps = pg.locator("#sv-cmp-a option, #sv-cmp-b option").count()
+    # 点「对比」，断言差异面板产出统计与疑bug项
+    pg.locator("#sv-cmp-btn").click()
+    pg.wait_for_timeout(300)
+    diff_stats = pg.locator("#sv-cmp-out .dslw-sv-stats").inner_text().replace("\n", " / ") if pg.locator("#sv-cmp-out .dslw-sv-stats").count() else ""
+    diff_rows = pg.locator("#sv-cmp-out .dslv-issue, #sv-cmp-out .dslw-sv-issue").count()
+    print(f"[history] versions before={v_before} after={v_after} compare-select-options={snaps}")
+    print(f"[history-diff] stats='{diff_stats}' rows={diff_rows}")
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_history_diff.png")
+
     print("done")
