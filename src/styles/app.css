@@ -1008,6 +1008,20 @@ button { font-family: inherit; }
   font-size: 11px; color: var(--dslw-brand); background: var(--dslw-info-subtle);
   border-radius: 999px; padding: 2px 9px;
 }
+/* 差异卡片节点标签：可点击跳回沙盘定位 */
+.dslw-sv-inode-jump {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--dslw-border); cursor: pointer;
+  font: inherit; font-size: 11px; color: var(--dslw-brand);
+  background: var(--dslw-info-subtle); border-radius: 999px; padding: 3px 10px;
+  transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease, background .12s ease;
+}
+.dslw-sv-inode-jump svg { width: 12px; height: 12px; }
+.dslw-sv-inode-jump:hover {
+  background: var(--dslw-brand); color: #fff; border-color: var(--dslw-brand);
+  transform: translateY(-1px); box-shadow: 0 3px 8px rgba(59, 130, 246, .28);
+}
+.dslw-sv-inode-jump:active { transform: translateY(0); }
 .dslw-sv-ititle { font-size: 13px; font-weight: 600; }
 .dslw-sv-idesc { font-size: 12px; color: var(--dslw-muted-foreground); line-height: 1.55; margin-top: 4px; }
 

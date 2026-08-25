@@ -179,7 +179,7 @@ export function contractDiffHtml(before: ContractEntry[], after: ContractEntry[]
       ? `<span class="dslw-sv-cv-ev">观测证据 ${r.evidenceBefore} → ${r.evidenceAfter}</span>` : '';
     return `<div class="dslw-sv-issue">
       <div class="dslw-sv-ihead">
-        <span class="dslw-sv-inode">${esc(r.label)}</span>
+        <button class="dslw-sv-inode dslw-sv-inode-jump" data-node-jump="${r.nodeId}" data-node-label="${esc(r.label)}" title="一键跳回沙盘定位这张变化的卡"><i data-lucide="locate-fixed"></i>${esc(r.label)}</button>
         <span style="margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;">${bugChg}${bugCodes}</span>
       </div>
       ${apiChg}

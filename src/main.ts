@@ -704,6 +704,33 @@ function drill(id: string) {
   if (!n?.children) return;
   goToView(n.children, n.children.id, n.label);
 }
+// 差异卡片一键跳回沙盘：重建从根到目标卡所在视图的导航栈，选中并聚焦该卡
+function jumpToNode(nodeId: string, nodeLabel?: string) {
+  // 从根走到底，收集「根 → … → 目标视图」的视图路径；每段 crumb 记录子图 id + 宿主卡名
+  const path: { view: IRView; crumb?: { id: string; label: string } }[] = [];
+  const walk = (v: IRView, crumb?: { id: string; label: string }): boolean => {
+    if (v.nodes.some((n) => n.id === nodeId)) { path.push({ view: v, crumb }); return true; }
+    for (const n of v.nodes) {
+      if (n.children && walk(n.children, { id: n.children.id, label: n.label })) {
+        path.push({ view: v, crumb }); return true;
+      }
+    }
+    return false;
+  };
+  if (!walk(state.project.root)) return; // 找不到该卡（快照里已删除的节点），忽略
+  path.reverse();
+  const leaf = path[path.length - 1];
+  state.stack = path.map((p) => p.view);
+  state.crumbs = path.filter((p) => p.crumb).map((p) => p.crumb!);
+  state.pos = new Map(leaf.view.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
+  state.selectedId = '';
+  showSandbox();                                   // 从版本历史切回沙盘
+  renderAll();                                     // 在当前视图栈下重建沙盘
+  selectNode(nodeId, { suppressToast: true });     // 选中该卡（高亮 + 面板）
+  focusOn(nodeId);                                 // 聚焦居中放大
+  applyViewMode('detail');
+  toast(`已定位到变化的卡：${nodeLabel || findNodeById(nodeId)?.label || nodeId}`, 'locate-fixed');
+}
 function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.project = p;
   // 语义来源覆盖是当前视图的临时编辑，切换数据源即作废
@@ -1154,12 +1181,14 @@ function bindStatic() {
     else if (rm) { e.stopPropagation(); removeProbe(rm.dataset.probeRemove!); }
     else if (rmr) { e.stopPropagation(); batchRemoveResidual(); }
   });
-  // 版本历史：快照当前运行时契约 + 两版本契约 diff
+  // 版本历史：快照当前运行时契约 + 两版本契约 diff + 差异卡片一键跳回沙盘定位
   document.addEventListener('click', (e) => {
     const snap = (e.target as HTMLElement).closest<HTMLElement>('#sv-snap');
     const cmp = (e.target as HTMLElement).closest<HTMLElement>('#sv-cmp-btn');
+    const jump = (e.target as HTMLElement).closest<HTMLElement>('[data-node-jump]');
     if (snap) { e.stopPropagation(); snapshotContract(); }
     else if (cmp) { e.stopPropagation(); runContractDiff(); }
+    else if (jump) { e.stopPropagation(); jumpToNode(jump.dataset.nodeJump!, jump.dataset.nodeLabel); }
   });
   srcBackdrop.addEventListener('click', closeSourceEditor);
 
