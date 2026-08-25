@@ -1,0 +1,96 @@
+/* ============================================================
+   DSL Workbench — 设计令牌（来自设计稿 DSL 协作工作台.html）
+   仅保留设计稿原样变量，新增：焦点色板 + 品牌蓝
+   ============================================================ */
+:root {
+  /* surfaces */
+  --dslw-background: #fafafa;
+  --dslw-foreground: #0a0a0a;
+  --dslw-card: #ffffff;
+  --dslw-card-foreground: #0a0a0a;
+  --dslw-popover: #ffffff;
+  --dslw-popover-foreground: #0a0a0a;
+  --dslw-primary: #111827;
+  --dslw-primary-foreground: #ffffff;
+  --dslw-secondary: #f4f4f5;
+  --dslw-secondary-foreground: #0a0a0a;
+  --dslw-muted: #f5f5f5;
+  --dslw-muted-foreground: #71717a;
+  --dslw-accent: #f4f4f5;
+  --dslw-accent-foreground: #0a0a0a;
+  --dslw-destructive: #dc2626;
+  --dslw-destructive-foreground: #ffffff;
+  --dslw-border: #e4e4e7;
+  --dslw-border-strong: #d4d4d8;
+  --dslw-input: #e4e4e7;
+  --dslw-ring: #111827;
+
+  /* sidebar */
+  --dslw-sidebar: #fafafa;
+  --dslw-sidebar-foreground: #0a0a0a;
+  --dslw-sidebar-primary: #111827;
+  --dslw-sidebar-primary-foreground: #ffffff;
+  --dslw-sidebar-accent: #f4f4f5;
+  --dslw-sidebar-accent-foreground: #0a0a0a;
+  --dslw-sidebar-border: #e4e4e7;
+
+  /* state colors */
+  --dslw-success: #16a34a;
+  --dslw-success-subtle: #f0fdf4;
+  --dslw-success-border: #bbf7d0;
+  --dslw-success-text: #15803d;
+  --dslw-warning: #d97706;
+  --dslw-warning-subtle: #fffbeb;
+  --dslw-warning-border: #fde68a;
+  --dslw-warning-text: #b45309;
+  --dslw-danger-subtle: #fef2f2;
+  --dslw-danger-border: #fecaca;
+  --dslw-danger-text: #b91c1c;
+  --dslw-info: #2563eb;
+  --dslw-info-subtle: #eff6ff;
+  --dslw-info-border: #bfdbfe;
+  --dslw-info-text: #1d4ed8;
+
+  /* brand tint for active/selected */
+  --dslw-brand-subtle: #f4f4f5;
+  --dslw-brand-border: #d4d4d8;
+
+  /* typography */
+  --dslw-font-sans: 'Inter', 'Geist', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --dslw-font-mono: 'Geist Mono', 'SF Mono', ui-monospace, 'Cascadia Code', 'JetBrains Mono', monospace;
+
+  /* radius */
+  --dslw-radius: 0.625rem;
+  --dslw-radius-sm: 0.375rem;
+  --dslw-radius-lg: 0.875rem;
+
+  /* shadows */
+  --dslw-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --dslw-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --dslw-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.06), 0 2px 4px -2px rgba(0, 0, 0, 0.04);
+  --dslw-shadow-md: 0 10px 15px -3px rgba(0, 0, 0, 0.07), 0 4px 6px -4px rgba(0, 0, 0, 0.04);
+  --dslw-shadow-lg: 0 20px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
+
+  /* chart ramp */
+  --dslw-chart-1: #e4e4e7;
+  --dslw-chart-2: #a1a1aa;
+  --dslw-chart-3: #52525b;
+  --dslw-chart-4: #27272a;
+  --dslw-chart-5: #0a0a0a;
+
+  /* canvas */
+  --dslw-canvas-bg: #f8f8f8;
+  --dslw-canvas-grid: #ececee;
+  --dslw-node-bg: #ffffff;
+  --dslw-node-border: #d4d4d8;
+  --dslw-node-selected: #111827;
+  --dslw-connection: #a1a1aa;
+  --dslw-connection-active: #111827;
+}
+
+/* 品牌蓝 —— 本产品年轻化点缀色，用于焦点/选中高亮（弱化原稿的纯黑，呼应用户"蓝主调"偏好） */
+:root {
+  --dslw-brand: #2563eb;
+  --dslw-brand-muted: #eff6ff;
+  --dslw-focus-ring: rgba(37, 99, 235, 0.14);
+}

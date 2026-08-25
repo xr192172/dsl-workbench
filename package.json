@@ -1,0 +1,20 @@
+{
+  "name": "dsl-workbench",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "DSL 可视化协作工作台 — 基于设计稿实现的完整可运行前端",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide": "0.460.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

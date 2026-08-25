@@ -1,0 +1,210 @@
+/* ============================================================
+   normalize —— 胶水层：把任意形态的 design-canvas DSL 归一化为 IR
+   关键思想：
+   · 只抽取 类型/标签/层级/关系/语义/流动，不逐条沿袭坐标(有则尊重)
+   · contains/细分子图 → 递归 children（"细分展开顶层"）
+   · detail/host → 挂在宿主容器之下（详细视图才显示）
+   · annotations → 问题清单；semantic.files → 代码面板；shapes → 输入输出
+   ============================================================ */
+import type {
+  IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus,
+} from '../ir/types';
+
+/* —— 原始 DSL 的宽松类型（以 conveyor.json 为准）—— */
+interface RawNode {
+  id: string; label?: string; x?: number; y?: number; width?: number; height?: number;
+  type?: string; description?: string; layer?: string; host?: string;
+  style?: { bg?: string; color?: string; borderRadius?: number; border?: string };
+  sub_dsl?: any;
+  shapes?: { in?: object; out?: object };
+}
+interface RawEdge {
+  id?: string; from: string; to: string; label?: string;
+  style?: { stroke?: string; strokeDasharray?: string };
+}
+interface RawGeo { layout?: string; width?: number; height?: number; nodes: RawNode[]; edges: RawEdge[] }
+interface RawDsl {
+  id?: string; title?: string; status?: string; type?: string;
+  geometry: RawGeo;
+  semantic?: { files?: Array<{ id: string; path: string; responsibility: string; expected_apis?: Array<{ signature: string }>; expected_deps?: string[] }> };
+  annotations?: Array<{ id?: string; target_id?: string; text?: string; author?: string }>;
+}
+
+/* —— 工具 —— */
+function pick<T>(a: T | undefined | null, b: T): T { return a === undefined || a === null ? b : a; }
+
+/* ============================================================ */
+/* 单图归一化：nodes/edges -> 树（父母关系）+ 顶层 + 子图          */
+/* ============================================================ */
+function build(rootRaw: RawNode[], edgesRaw: RawEdge[], parentId: string | null) {
+  const nodeById = new Map<string, RawNode>();
+  rootRaw.forEach((n) => nodeById.set(n.id, n));
+
+  // 收集边
+  const edges = edgesRaw.map((e, i) => ({
+    id: e.id || `e_${i}`, from: e.from, to: e.to, label: e.label || '',
+    kind: (e.label || '').toLowerCase().includes('contains') ? 'contains' as const : 'flow' as const,
+    stroke: e.style?.stroke, dash: e.style?.strokeDasharray,
+  }));
+  const isContains = (e: IREdge) => e.kind === 'contains';
+
+  // 父母推断：优先 detail.host；否则 contains 边的 from
+  const parentOf = new Map<string, string>();
+  edges.filter(isContains).forEach((e) => {
+    parentOf.set(e.to, e.from);
+  });
+  rootRaw.forEach((n) => {
+    if (n.layer === 'detail' && n.host) parentOf.set(n.id, n.host);
+  });
+
+  const children = new Map<string, RawNode[]>();
+  rootRaw.forEach((n) => {
+    const p = parentOf.get(n.id);
+    if (p) {
+      const arr = children.get(p) || [];
+      arr.push(n); children.set(p, arr);
+    }
+  });
+
+  // 顶层节点 = 无父母 且 就是这一级（含递归进来时过滤到本级）
+  const mine = parentId
+    ? rootRaw.filter((n) => parentOf.get(n.id) === parentId)
+    : rootRaw.filter((n) => !parentOf.has(n.id));
+  const mineIds = new Set(mine.map((n) => n.id));
+
+  // 本视图要画的边：两端都在 mine 内 且 非 contains（contains 是树的，不画线）
+  const drawEdges: IREdge[] = edges
+    .filter((e) => !isContains(e) && mineIds.has(e.from) && mineIds.has(e.to))
+    .map((e) => ({ ...e, active: e.stroke ? true : undefined }));
+
+  return { mine, children, nodeById, drawEdges };
+}
+
+// 单节点 -> IRNode（面板/子图递归）
+function toIRNode(
+  n: RawNode,
+  children: Map<string, RawNode[]>,
+  nodeById: Map<string, RawNode>,
+  sources: { ds: RawDsl; annotations: Array<{ target_id?: string; text?: string }>; files: any[] },
+): IRNode {
+  const directKids = children.get(n.id) || [];
+  const kidsView = directKids.length
+    ? buildViewFromIds(directKids, nodeById, sources, n.id, children)
+    : undefined;
+
+  // 面板
+  const panel = makePanel(n, sources);
+
+  // 状态
+  let status: IRStatus = 'ok';
+  let statusText = '正常';
+  const hasAnno = sources.annotations.some((a) => a.target_id === n.id);
+  if (n.type === 'llm') { status = 'info'; statusText = 'AI 参与'; }
+  if (n.shapes && (n.shapes.in || n.shapes.out)) { status = 'info'; statusText = '含端口'; panel.io = panel.io || ioOf(n); }
+  if (kidsView) { status = 'info'; statusText = '可展开'; panel.badge = { text: '可展开', cls: 'dslw-badge-info' }; }
+  if (hasAnno) { status = 'warn'; statusText = '有注记'; panel.badge = { text: '有注记', cls: 'dslw-badge-warn' }; }
+
+  return {
+    id: n.id,
+    label: n.label || n.id,
+    role: n.type || 'normal',
+    type: n.type || 'node',
+    layer: (n.layer as any) || 'main',
+    status, statusText,
+    x: n.x ?? 0, y: n.y ?? 0,
+    w: n.width ?? 160, h: n.height ?? 44,
+    hasPos: n.x !== undefined && n.y !== undefined,
+    style: n.style ? { bg: n.style.bg, color: n.style.color, border: n.style.border, radius: n.style.borderRadius } : undefined,
+    shapes: n.shapes ? { in: n.shapes.in ? JSON.stringify(n.shapes.in, null, 2) : undefined, out: n.shapes.out ? JSON.stringify(n.shapes.out, null, 2) : undefined } : undefined,
+    children: n.sub_dsl ? buildSubDsl(n.sub_dsl) : kidsView,
+    panel,
+  };
+}
+
+// 直接子集组成的子图（contains 展开）
+function buildViewFromIds(
+  kids: RawNode[],
+  nodeById: Map<string, RawNode>,
+  sources: { ds: RawDsl; annotations: Array<{ target_id?: string; text?: string }>; files: any[] },
+  hostId: string,
+  children: Map<string, RawNode[]>,
+): IRView {
+  const ids = new Set(kids.map((k) => k.id));
+  const edges = sources.ds.geometry.edges
+    .filter((e) => !(e.label || '').toLowerCase().includes('contains') && ids.has((e as any).from) && ids.has((e as any).to))
+    .map((e, i) => ({ id: (e as any).id || `ce_${i}`, from: e.from, to: e.to, label: e.label || '', kind: 'flow' as const, stroke: e.style?.stroke, dash: e.style?.strokeDasharray }));
+  const irNodes = kids.map((k) => toIRNode(k, children, nodeById, sources));
+  const w = (sources.ds.geometry.width || 1200);
+  const h = Math.max((sources.ds.geometry.height || 800), Math.max(...kids.map((k) => (k.y || 0) + (k.height || 40))) + 60);
+  return { id: hostId, label: '', width: w, height: h, layout: 'sub', nodes: irNodes, edges };
+}
+
+// sub_dsl 独立内嵌图
+function buildSubDsl(dsl: RawDsl): IRView {
+  const { mine, children, nodeById, drawEdges } = build(dsl.geometry.nodes, dsl.geometry.edges, null);
+  const nodes = mine.map((n) => toIRNode(n, children, nodeById, { ds: dsl, annotations: dsl.annotations || [], files: dsl.semantic?.files || [] }));
+  return {
+    id: dsl.id || 'sub', label: dsl.title || '',
+    width: dsl.geometry.width || 1200, height: dsl.geometry.height || 800,
+    layout: dsl.geometry.layout || 'free', nodes, edges: drawEdges,
+  };
+}
+
+/* —— 面板构建 —— */
+function ioOf(n: RawNode) {
+  const input = n.shapes?.in ? JSON.stringify(n.shapes.in, null, 2) : '';
+  const output = n.shapes?.out ? JSON.stringify(n.shapes.out, null, 2) : '';
+  return { input, output };
+}
+function makePanel(n: RawNode, sources: { ds: RawDsl; annotations: Array<{ target_id?: string; text?: string }>; files: any[] }): IRPanel {
+  const annos = sources.annotations.filter((a) => a.target_id === n.id && a.text);
+  const files = sources.files.filter((f) => f.id === n.id);
+  const issues = annos.map((a, i) => ({
+    id: `anno_${n.id}_${i}`, tag: '注记', tagCls: 'dslw-badge-warn' as const,
+    title: a.text!.slice(0, 30), desc: a.text!, severe: false,
+  }));
+  const code = files.map((f) => ({
+    id: f.id, path: f.path, responsibility: f.responsibility,
+    apis: (f.expected_apis || []).map((a: any) => a.signature),
+    deps: f.expected_deps || [],
+  }));
+  const io = ioOf(n);
+  const subTitle = n.sub_dsl?.title ? `内含子图「${n.sub_dsl.title}」` : `节点 ${n.id}`;
+  return {
+    badge: { text: '组件', cls: 'dslw-badge-gray' },
+    title: n.label || n.id,
+    subtitle: n.description || subTitle,
+    statusText: '—',
+    explain: n.description ? { what: n.description, why: '该节点由真实 DSL 解析而来，详见输入输出/代码面板。' } : undefined,
+    issues,
+    params: [],
+    code: code.length ? code : undefined,
+    io: io.input || io.output ? io : undefined,
+  };
+}
+
+/* —— 顶层入口 —— */
+export function normalizeProject(raw: RawDsl): IRProject {
+  const annotations = raw.annotations || [];
+  const files = raw.semantic?.files || [];
+  const sources = { ds: raw, annotations, files };
+
+  let root: IRView;
+  if (raw.geometry) {
+    const { mine, children, nodeById, drawEdges } = build(raw.geometry.nodes, raw.geometry.edges, null);
+    const nodes = mine.map((n) => toIRNode(n, children, nodeById, sources));
+    root = {
+      id: raw.id || 'root', label: raw.title || '',
+      width: pick(raw.geometry.width, 1200), height: Math.max(pick(raw.geometry.height, 800), topSpan(nodes)),
+      layout: raw.geometry.layout || 'free', nodes, edges: drawEdges,
+    };
+  } else {
+    root = { id: 'empty', label: '空', width: 1200, height: 700, layout: 'empty', nodes: [], edges: [] };
+  }
+  return { id: raw.id || 'proj', title: raw.title || '未命名项目', status: raw.status || 'draft', root, datasource: 'design-canvas DSL' };
+}
+function topSpan(nodes: IRNode[]): number {
+  let max = 0;
+  nodes.forEach((n) => { max = Math.max(max, n.y + n.h + 40); });
+  return max;
+}

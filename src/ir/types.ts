@@ -1,0 +1,111 @@
+/* ============================================================
+   IR —— 前端唯一面向的内部模型（契约层）
+   任何来源（design-canvas DSL / 人审定的骨架 / 未来其他）都经
+   normalize 归一化到这里，UI 永远不直接接触原始 DSL。
+   ============================================================ */
+
+export type IRStatus = 'ok' | 'warn' | 'info' | 'gray' | 'focus';
+export type IRLayer = 'main' | 'detail';
+
+// 一个"视图"= 一块可渲染的画布（顶层 或 某个容器的细分子图）
+export interface IRView {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  layout: string;
+  nodes: IRNode[];
+  edges: IREdge[];
+  // 子图基色提示（用于继承顶层风格）
+  tint?: string;
+}
+
+export interface IRNode {
+  id: string;
+  label: string;
+  role: string;            // 归一化的角色（stage / actor / port / container …）
+  type: string;            // 来源原始 type（保留兜底）
+  layer: IRLayer;
+  status: IRStatus;
+  statusText: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  // 来源已有坐标（true = 尊重坐标；false = 待自动布局）
+  hasPos: boolean;
+  style?: { bg?: string; color?: string; border?: string; radius?: number };
+  // 端口数据形状（序列化为 "in/out" 描述，供 io 面板）
+  shapes?: { in?: string; out?: string };
+  // 细分：点进去就是它的子图（"细分展开顶层"）
+  children?: IRView;
+  panel?: IRPanel;
+}
+
+export interface IREdge {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+  kind: 'flow' | 'contains' | 'cross';
+  stroke?: string;
+  dash?: string;
+  active?: boolean;
+}
+
+export interface IRPanel {
+  badge: { text: string; cls: string };
+  title: string;
+  subtitle: string;
+  statusText: string;
+  explain?: { what: string; why: string };
+  issues: IRIssue[];
+  params: IRParam[];
+  code?: IRCode[];
+  decisions?: IRDecision[];
+  io?: { input: string; output: string };
+}
+
+export interface IRIssue {
+  id: string;
+  tag: string;
+  tagCls: string;
+  title: string;
+  desc: string;
+  severe?: boolean;
+  resolved?: boolean;
+}
+
+export interface IRParam {
+  id: string;
+  label: string;
+  desc: string;
+  type: 'text' | 'select' | 'toggle' | 'code' | 'range' | 'number' | 'unit';
+  value: string | number | boolean;
+  min?: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface IRCode {
+  id: string;
+  path: string;
+  responsibility: string;
+  apis: string[];
+  deps: string[];
+}
+export interface IRDecision {
+  topic: string;
+  conclusion: string;
+  reason: string;
+  status: string;
+}
+
+// 一个项目 = 多个根视图（这里先支持单根 + 递归细分）
+export interface IRProject {
+  id: string;
+  title: string;
+  status: string;
+  root: IRView;
+  datasource: string;
+}
