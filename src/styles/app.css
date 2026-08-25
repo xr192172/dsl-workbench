@@ -1103,6 +1103,21 @@ button { font-family: inherit; }
 .dslw-node-rt .bug { color: var(--dslw-warning-text); font-weight: 600; }
 .dslw-node-rt.has-bug { border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.09); color: var(--dslw-warning-text); }
 
+/* 异常哨兵：卡右上角红色角标，标志运行轨迹疑似 bug（已置顶问题清单） */
+.dslw-node-bug {
+  position: absolute; top: 5px; left: 5px; z-index: 6;
+  display: flex; align-items: center; gap: 3px;
+  padding: 1px 7px; border-radius: 999px; cursor: default;
+  background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; letter-spacing: .02em;
+  box-shadow: 0 1px 5px rgba(239, 68, 68, .45);
+  animation: dslw-bug-pulse 1.6s ease-in-out infinite;
+}
+.dslw-node-bug svg { width: 10px; height: 10px; }
+@keyframes dslw-bug-pulse {
+  0%, 100% { box-shadow: 0 1px 5px rgba(239,68,68,.45); }
+  50% { box-shadow: 0 1px 12px rgba(239,68,68,.85); }
+}
+
 /* ② 探针：被动徽标（有探针的卡） + 主动动作（选中卡的埋/拔） */
 .dslw-node-probe-badge {
   position: absolute; top: 8px; right: 8px; z-index: 5;

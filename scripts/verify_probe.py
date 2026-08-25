@@ -98,6 +98,20 @@ with sync_playwright() as p:
     print("[contract] stats =", stat_txt.replace("\n", " / "))
     pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_contract.png")
 
+    # —— 异常哨兵：注入一条 unexpected 轨迹，复现红角标 + 问题清单置顶「疑似 bug」 ——
+    injected = pg.evaluate("!!(window.__dslwContract && window.__dslwContract.seedBugDemo && window.__dslwContract.seedBugDemo())")
+    pg.wait_for_timeout(300)
+    bug_badges = pg.locator(".dslw-node-bug").count()
+    # 回顶层视图(注入的卡在子图里) 计数可能有 0；主要断言问题清单，置顶的第一项应为「疑似 bug」
+    pg.click('.dslw-nav-item[data-nav="issues"]')
+    pg.wait_for_timeout(300)
+    first_issue_tag = pg.locator("#subview .dslw-sv-issue").first.locator(".dslw-badge").inner_text() if pg.locator("#subview .dslw-sv-issue").count() else ""
+    bug_issue_count = pg.locator('#subview .dslw-sv-issue >> text=/疑似 bug/').count()
+    print(f"[guard] injected={injected} node-bug-badges={bug_badges} first-issue-tag='{first_issue_tag}' bug-issues={bug_issue_count}")
+    pg.screenshot(path="d:/project_develop/dsl-workbench/scripts/_p_guard.png")
+    pg.click('.dslw-nav-item[data-nav="sandbox"]')
+    pg.wait_for_timeout(300)
+
     # —— 问题清单应包含「残留探针」 ——
     pg.click('.dslw-nav-item[data-nav="issues"]')
     pg.wait_for_timeout(400)

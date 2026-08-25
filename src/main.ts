@@ -340,7 +340,7 @@ function renderSubviewInto() {
   });
 }
 function updateSideBadges() {
-  const count = issuesCount(state.project.root, state.probes);
+  const count = issuesCount(state.project.root, state.probes, state.contract);
   const countEl = $('#side-issue-count');
   if (countEl) countEl.textContent = String(count);
   const verEl = $('.dslw-nav-item[data-nav="history"] .dslw-nav-badge-num');
@@ -509,6 +509,11 @@ function nodeHtml(n: IRNode): string {
     : '';
   // ③ 运行时契约：这张卡"实时跑什么"（活文档：静态基线 + 探针观测回写）
   const ce = contractOf(n.id);
+  const hasBugUnexp = !!ce && ce.events.some((e) => e.severity === 'unexpected');
+  // 异常哨兵：卡右上角红标，标识运行轨迹疑似 bug（已置顶问题清单）
+  const bugBadge = hasBugUnexp
+    ? `<span class="dslw-node-bug" title="运行轨迹疑似 bug —— 已置顶问题清单"><i data-lucide="alert-octagon"></i><b>疑bug</b></span>`
+    : '';
   const rtChip = (ce && (ce.api || ce.evidence > 0 || ce.events.some((e) => e.severity === 'unexpected')))
     ? `<div class="dslw-node-rt${ce.events.some((e) => e.severity === 'unexpected') ? ' has-bug' : ''}" title="${ce.evidence > 0 ? '探针观测回写 · ' + ce.evidence + ' 次证据: ' : '运行时契约 · '}入 ${ce.input.join('、') || '—'} 出 ${ce.output.join('、') || '—'}">
         <i data-lucide="${ce.events.some((e) => e.severity === 'unexpected') ? 'alert-triangle' : 'activity'}"></i>
@@ -521,6 +526,7 @@ function nodeHtml(n: IRNode): string {
     ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
+    ${bugBadge}
     ${probeBadge}
     <div class="dslw-node-status"><span class="dslw-status-dot ${statusKindOf[n.status]}"></span><span class="dslw-status-text ${statusKindOf[n.status]}${n.status === 'focus' ? ' focus-text' : ''}">${n.statusText}</span></div>
     <div class="dslw-node-title-row"><div class="dslw-node-icon"><i data-lucide="${iconFor(n)}"></i></div><div class="dslw-node-name">${esc(n.label)}</div></div>
@@ -1297,4 +1303,23 @@ function init() {
   });
   updateSideBadges();
 }
+
+/* ================= 验收/自测钩子 =================
+   仅暴露给自动化验证脚本（verify_*.py）与人工验收，不参与业务路径。
+   seedBugDemo()：给首张契约卡注入一条 unexpected 轨迹，复现场景检验
+   异常哨兵红角标 / 问题清单置顶「疑似bug」。真实数据无疑似bug时哨兵休眠、不误报。 */
+(window as any).__dslwContract = {
+  state,
+  buildContract, applyProbeObservation, renderAll,
+  seedBugDemo(): boolean {
+    const c = state.contract[0];
+    if (!c) return false;
+    applyProbeObservation(state.contract, {
+      nodeId: c.nodeId, nodeLabel: c.label, addedBy: 'llm',
+    } as Probe, c.input, c.output,
+      { outcome: 'error', errorCode: 'E_DEMO', label: '注入演示疑似bug', severity: 'unexpected' });
+    renderAll();
+    return true;
+  },
+};
 init();

@@ -69,8 +69,19 @@ export function countNodes(root: IRView): number {
 
 /* ================= 问题清单 ================= */
 interface AggIssue { tag: string; tagCls: string; title: string; desc: string; node?: string; severe: boolean }
-function collectIssues(root: IRView, probes: Probe[] = []): AggIssue[] {
+function collectIssues(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = []): AggIssue[] {
   const out: AggIssue[] = [];
+  // 顶置：运行时疑似 bug（异常哨兵）。探针从契约观测到 unexpected，就要第一时间被看见且标红
+  contract.forEach((c) => {
+    const bugs = c.events.filter((e) => e.severity === 'unexpected');
+    if (!bugs.length) return;
+    const e = bugs[0];
+    out.unshift({
+      tag: '疑似 bug', tagCls: 'dslw-badge-danger', severe: true, node: c.label,
+      title: `运行时契约标记「${c.label}」轨迹异常（疑似 bug）`,
+      desc: `${c.evidence > 0 ? `探针观测回写 · ${c.evidence} 次证据 · ` : '静态基线 · '}轨迹 ${e.outcome === 'panic' ? 'panic' : e.errorCode || e.outcome} — ${e.label || '疑似 bug'}。到「运行时契约」查看完整轨迹。`,
+    });
+  });
   allViews(root).forEach(({ view }) => {
     // 注册表校验问题（悬空 / 重名 / 无产出者）
     buildRegistry(view).issues.forEach((i: RegistryIssue) => out.push({
@@ -94,8 +105,8 @@ function collectIssues(root: IRView, probes: Probe[] = []): AggIssue[] {
   }));
   return out;
 }
-export function issuesCount(root: IRView, probes: Probe[] = []): number {
-  return collectIssues(root, probes).length;
+export function issuesCount(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = []): number {
+  return collectIssues(root, probes, contract).length;
 }
 
 /* ================= 版本历史 ================= */
@@ -239,7 +250,7 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
   let body = '';
   if (tab === 'history') body = historyHtmlAll(ctx);
   else if (tab === 'issues') {
-    const list = collectIssues(ctx.view, ctx.probes);
+    const list = collectIssues(ctx.view, ctx.probes, ctx.contract);
     body = list.length
       ? `<div class="dslw-sv-count">共 <b>${list.length}</b> 项待处理</div>` + list.map((i) => `
         <div class="dslw-sv-issue ${i.severe ? 'severe' : ''}">
