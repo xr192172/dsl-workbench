@@ -44,6 +44,7 @@ export interface SubViewContext {
   probes: Probe[];       // 卡片局部埋点台账
   contract: ContractEntry[];  // 运行时契约台账（静态基线 + 探针观测回写）
   validation?: DSLValidation | null;  // 阶段 B · P0：DSL 校验结果（问题清单置顶 schema 错误）
+  rawDsl?: unknown;  // 阶段 B · P1：当前已应用的原始 DSL（源码页签预览沙盘编辑）
 }
 
 /* ================= 工具 ================= */
@@ -231,14 +232,36 @@ function sourceStats(ctx: SubViewContext): string {
     <div class="dslw-sv-stat"><b>${ctx.reg.nameCount}</b>数据名</div>`;
 }
 export function sourceHtmlAll(ctx: SubViewContext): string {
-  const json = JSON.stringify(viewSnapshot(ctx.view), null, 2);
+  // 阶段 B · P1：DSL 预览沙盘 —— 直接编辑原始 DSL，边输边校验(仅预览)，「应用」才写画布。
+  // 定位：真实 DSL 由后端从真实文件生成，本页签不是「手写 DSL」的工具，而是「改 DSL 看效果」的诊断沙盘。
+  if (ctx.rawDsl === undefined) {
+    // 无原始 DSL（罕见）时退化为 IR 归一化快照
+    const json = JSON.stringify(viewSnapshot(ctx.view), null, 2);
+    return `
+      <div class="dslw-sv-stats">${sourceStats(ctx)}</div>
+      <div class="dslw-sv-codetool">
+        <span class="dslw-sv-codetitle"><i data-lucide="file-json"></i>IR 归一化快照 · ${esc(ctx.view.label || '当前视图')}</span>
+        <button class="dslw-sv-btn" id="sv-copy"><i data-lucide="copy"></i>复制</button>
+      </div>
+      <pre class="dslw-sv-code">${esc(json)}</pre>`;
+  }
+  const text = JSON.stringify(ctx.rawDsl, null, 2);
+  const issues = ctx.validation?.issues.length ?? 0;
+  const valid = ctx.validation?.valid ?? true;
   return `
     <div class="dslw-sv-stats">${sourceStats(ctx)}</div>
     <div class="dslw-sv-codetool">
-      <span class="dslw-sv-codetitle"><i data-lucide="file-json"></i>IR 归一化快照 · ${esc(ctx.view.label || '当前视图')}</span>
-      <button class="dslw-sv-btn" id="sv-copy"><i data-lucide="copy"></i>复制</button>
+      <span class="dslw-sv-codetitle"><i data-lucide="code-2"></i>原始 DSL · 预览沙盘</span>
+      <button class="dslw-sv-btn" id="sv-copy" title="复制原始 DSL 文本"><i data-lucide="copy"></i>复制</button>
+      <button class="dslw-sv-btn" id="sv-reset" title="放弃编辑，恢复真实 DSL（来自后端/快照）"><i data-lucide="rotate-ccw"></i>重置</button>
+      <button class="dslw-sv-btn primary" id="sv-apply" title="校验通过后写入画布（临时覆盖，不写真实文件）"><i data-lucide="play"></i>应用到画布</button>
     </div>
-    <pre class="dslw-sv-code">${esc(json)}</pre>`;
+    <div class="dslw-sv-editstatus ${valid ? 'ok' : 'bad'}" id="sv-editstatus">
+      <i data-lucide="${valid ? 'shield-check' : 'alert-triangle'}"></i>
+      <span>${valid ? '当前 DSL 校验通过' : `当前 DSL 有 ${issues} 处问题`}</span>
+      <span class="dslw-sv-editstatus-hint">编辑实时校验仅预览；「应用」才写画布</span>
+    </div>
+    <textarea class="dslw-sv-editor" id="sv-editor" spellcheck="false" aria-label="原始 DSL 编辑（预览沙盘）">${esc(text)}</textarea>`;
 }
 
 /* ================= 同步记录 ================= */

@@ -11,6 +11,7 @@ import type {
   IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
 } from './ir/types';
 import { sources } from './data/sources';
+import { normalizeProject } from './adapter/normalize';
 import { resolveLiveSource, listChanges, approveChange, rejectChange, traceExec } from './data/api';
 import type { TraceStep } from './data/api';
 import type { CodeChange } from './data/api';
@@ -67,6 +68,12 @@ const state = {
   // 阶段 B · P0 浏览器实时校验：当前数据源的原始 DSL + 校验结果（画布据此标红）
   rawDsl: undefined as unknown | undefined,
   validation: null as DSLValidation | null,
+  // 阶段 B · P1 DSL 预览沙盘：原始 DSL 基线（重置恢复用）+ 编辑器脏标记
+  dslBase: undefined as unknown | undefined,
+  dslBaseProject: undefined as IRProject | undefined,
+  dslDirty: false,
+  // 阶段 B · P2 数据名引用图谱：当前高亮的数据名 key（= 产出者 id）；null = 未激活
+  refName: null as string | null,
   // 侧栏子视图：当前激活 tab（sandbox=沙盘；其余=true 渲染子视图）
   svTab: 'sandbox' as SubViewTab,
   // 版本栈 + 同步日志（子视图的真实数据源，事件驱动累积）
@@ -154,6 +161,19 @@ function renderConnections() {
       // 阶段 B · P0：DSL 校验命中的边（悬空 from/to）用红色虚线警示
       const valErr = state.validation?.edgeErrs.get(e.id);
       paths += `<path class="flow-reveal ${isIn ? 'in' : 'out'}${valErr ? ' flow-reveal-invalid' : ''}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
+    });
+  }
+  // 阶段 B · P2 引用图谱：数据名模式亮起该数据名的「产出 → 消费」flow 边（橙/蓝实线带箭头）
+  const refD = refData();
+  if (refD) {
+    const ids = new Set([refD.producer.id, ...refD.consumers.map((c) => c.id)]);
+    v.edges.forEach((e) => {
+      if (!ids.has(e.from) || !ids.has(e.to)) return;
+      if (e.kind !== 'flow' && e.kind !== 'cross') return;
+      const from = byId.get(e.from), to = byId.get(e.to);
+      if (!from || !to || from === to) return;
+      const isOut = e.from === refD.producer.id;
+      paths += `<path class="flow-reveal ref${isOut ? ' out' : ' in'}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
     });
   }
   connectionsSvg.innerHTML = defs + paths;
@@ -308,6 +328,7 @@ function subviewCtx(): SubViewContext {
     probes: state.probes,
     contract: state.contract,
     validation: state.validation,
+    rawDsl: state.rawDsl,
   };
 }
 function overrideChanges(): string[] {
@@ -358,9 +379,83 @@ function renderSubviewInto() {
   icons();
   const copyBtn = subviewEl.querySelector<HTMLButtonElement>('#sv-copy');
   if (copyBtn) copyBtn.addEventListener('click', () => {
-    const code = subviewEl.querySelector<HTMLElement>('.dslw-sv-code')?.textContent || '';
-    navigator.clipboard?.writeText(code).then(() => toast('DSL 快照已复制到剪贴板', 'copy')).catch(() => toast('复制失败', 'circle-x'));
+    const code = subviewEl.querySelector<HTMLTextAreaElement>('#sv-editor')?.value
+      || subviewEl.querySelector<HTMLElement>('.dslw-sv-code')?.textContent || '';
+    navigator.clipboard?.writeText(code).then(() => toast('DSL 已复制到剪贴板', 'copy')).catch(() => toast('复制失败', 'circle-x'));
   });
+  // 阶段 B · P1 DSL 预览沙盘：编辑 → 防抖实时校验（仅预览标红）；应用/重置
+  const editor = subviewEl.querySelector<HTMLTextAreaElement>('#sv-editor');
+  if (editor) {
+    let t: number | undefined;
+    editor.addEventListener('input', () => {
+      clearTimeout(t);
+      t = window.setTimeout(() => dslPreview(editor.value), 300);
+    });
+  }
+  const applyBtn = subviewEl.querySelector<HTMLButtonElement>('#sv-apply');
+  if (applyBtn) applyBtn.addEventListener('click', dslApply);
+  const resetBtn = subviewEl.querySelector<HTMLButtonElement>('#sv-reset');
+  if (resetBtn) resetBtn.addEventListener('click', dslReset);
+}
+
+/* ================= 阶段 B · P1 DSL 预览沙盘 =================
+   源码页签直接编辑原始 DSL：防抖实时校验（画布当场标红，仅预览），
+   「应用」才把校验通过的 DSL 写入画布（临时覆盖，不写真实文件），「重置」回真实 DSL。 */
+function dslPreview(text: string) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); }
+  catch (e) {
+    setEditStatus(false, `JSON 语法错误 · 第 ${lineOfError(text, e)} 行：${(e as Error).message.split('\n')[0]}`);
+    // 语法错误不覆盖画布标红，保留上一次有效校验
+    return;
+  }
+  const v = validateDSL(parsed);
+  // 脏标记用语义比较（忽略缩进格式差异）
+  state.dslDirty = JSON.stringify(parsed) !== JSON.stringify(state.rawDsl ?? null);
+  state.validation = v;      // 预览：画布当场标红
+  renderAll();
+  renderValidationBanner();
+  updateSideBadges();
+  setEditStatus(v.valid, v.valid ? '当前 DSL 校验通过' : `当前 DSL 有 ${v.issues.length} 处问题`);
+}
+function dslApply() {
+  const editor = subviewEl.querySelector<HTMLTextAreaElement>('#sv-editor');
+  if (!editor) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(editor.value); }
+  catch { toast('JSON 语法错误，先修复再应用', 'circle-x'); return; }
+  const v = validateDSL(parsed);
+  if (!v.valid) { toast(`校验未通过（${v.issues.length} 处问题），先修复再应用`, 'circle-x'); return; }
+  const proj = normalizeProject(parsed as any) as IRProject;
+  loadProject(proj, false, parsed, false); // 写画布：临时覆盖（不写真实文件，dslBase 基线不变）
+  toast('已把编辑后的 DSL 应用到画布（临时覆盖，不写真实文件）', 'play');
+  pushLog('data', 'DSL 预览沙盘 · 应用编辑到画布（临时覆盖）');
+  renderSubviewInto();
+}
+function dslReset() {
+  if (state.dslBaseProject && state.dslBase !== undefined) {
+    loadProject(state.dslBaseProject, true, state.dslBase, false); // 恢复真实 DSL 基线
+    toast('已重置为真实 DSL（来自后端/快照）', 'rotate-ccw');
+    pushLog('data', 'DSL 预览沙盘 · 重置为真实 DSL');
+    renderSubviewInto();
+  } else {
+    toast('无原始 DSL 可重置', 'circle-x');
+  }
+}
+function setEditStatus(ok: boolean, msg: string) {
+  const el = subviewEl.querySelector<HTMLElement>('#sv-editstatus');
+  if (!el) return;
+  el.className = `dslw-sv-editstatus ${ok ? 'ok' : 'bad'}`;
+  el.innerHTML = `<i data-lucide="${ok ? 'shield-check' : 'alert-triangle'}"></i><span>${esc(msg)}</span><span class="dslw-sv-editstatus-hint">编辑实时校验仅预览；「应用」才写画布</span>`;
+  icons();
+}
+function lineOfError(text: string, e: unknown): number {
+  const msg = String((e as Error).message);
+  const m = msg.match(/line (\d+)/);
+  if (m) return Number(m[1]);
+  const p = msg.match(/position (\d+)/);
+  if (p) return text.slice(0, Number(p[1])).split('\n').length;
+  return 1;
 }
 function updateSideBadges() {
   const count = issuesCount(state.project.root, state.probes, state.contract, state.validation);
@@ -653,6 +748,19 @@ function runContractDiff() {
 /* ================= 沙盘节点 ================= */
 function nodeHtml(n: IRNode): string {
   const sel = n.id === state.selectedId ? 'selected' : '';
+  // 阶段 B · P2 引用图谱：数据名模式标注「定义(产出者)/引用(消费方)」节点高亮
+  const refD = refData();
+  const refCls = refD
+    ? (refD.producer.id === n.id ? ' dslw-node-ref def'
+      : refD.consumers.some((c) => c.id === n.id) ? ' dslw-node-ref use' : '')
+    : '';
+  const refBadge = refD
+    ? (refD.producer.id === n.id
+      ? `<span class="dslw-node-refbadge def" title="数据名「${esc(refD.name)}」的定义位置（产出者）"><i data-lucide="pin"></i>定义</span>`
+      : refD.consumers.some((c) => c.id === n.id)
+        ? `<span class="dslw-node-refbadge use" title="引用数据名「${esc(refD.name)}」"><i data-lucide="git-fork"></i>引用</span>`
+        : '')
+    : '';
   // 阶段 B · P0：DSL 校验命中的节点当场标红（schema 错误 / 悬空引用 / 锚定断裂）
   const valErrs = state.validation?.nodeErrs.get(n.id) || [];
   const valBadge = valErrs.length
@@ -707,10 +815,11 @@ function nodeHtml(n: IRNode): string {
         ${ce.events.some((e) => e.outcome !== 'ok') ? `<span class="bug">轨迹异常</span>` : ''}
       </div>`
     : '';
-  return `<div class="dslw-node ${sel}${valErrs.length ? ' dslw-node-invalid' : ''}" data-id="${n.id}"${style}>
+  return `<div class="dslw-node ${sel}${refCls}${valErrs.length ? ' dslw-node-invalid' : ''}" data-id="${n.id}"${style}>
     ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
+    ${refBadge}
     ${valBadge}
     ${bugBadge}
     ${probeBadge}
@@ -1115,8 +1224,11 @@ function jumpToNode(nodeId: string, nodeLabel?: string) {
   applyViewMode('detail');
   toast(`已定位到变化的卡：${nodeLabel || findNodeById(nodeId)?.label || nodeId}`, 'locate-fixed');
 }
-function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown) {
+function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown, base = false) {
   if (rawDsl !== undefined) state.rawDsl = rawDsl;
+  // base=true：来自数据源/后端的原始 DSL，作为「预览沙盘重置」的基线（应用/重置不改它）
+  if (base && rawDsl !== undefined) { state.dslBase = rawDsl; state.dslBaseProject = p; }
+  state.dslDirty = false; // 加载即对齐基线，编辑器回到已应用态
   state.project = p;
   // 语义来源覆盖是当前视图的临时编辑，切换数据源即作废
   state.sourceOverrides = new Map();
@@ -1146,6 +1258,9 @@ function explainSummary(p: IRPanel): string {
   return p.explain?.what ? `${esc(p.explain.what)}${p.explain?.why ? ` · ${esc(p.explain.why)}` : ''}` : '';
 }
 function renderPanel() {
+  // 阶段 B · P2 引用图谱：数据名模式下右侧面板切换为「定义 + 引用位置」清单
+  const refPanelD = refData();
+  if (refPanelD) { renderRefPanel(refPanelD); return; }
   const n = currentView().nodes.find((x) => x.id === state.selectedId);
   if (!n) { panel.innerHTML = `<div class="dslw-panel-body"><div class="dslw-empty">点击一个节点查看详情、问题与参数。</div></div>`; return; }
   const p: IRPanel = n.panel || emptyPanel(n);
@@ -1468,20 +1583,22 @@ function renderAll() {
 }
 
 /* ================= 阶段 B · P0 浏览器实时校验横幅 =================
-   DSL 校验结果的一行摘要（schema + 语义锚定）。错误节点/边已在画布当场标红。 */
+   DSL 校验结果的一行摘要（schema + 语义锚定）。错误节点/边已在画布当场标红。
+   P1 预览沙盘：编辑器有未应用改动(dslDirty)时，横幅注明「预览」，提示未写画布。 */
 function renderValidationBanner() {
   const banner = $('#val-banner');
   if (!banner) return;
   const v = state.validation;
+  const preview = state.dslDirty ? '（预览 · 未应用）' : '';
   if (!v) { banner.hidden = true; banner.innerHTML = ''; return; }
   if (v.valid) {
     banner.hidden = false;
     banner.className = 'dslw-val-banner ok';
-    banner.innerHTML = `<i data-lucide="shield-check"></i><span>DSL 校验通过 · schema + 语义锚定全部干净</span>`;
+    banner.innerHTML = `<i data-lucide="shield-check"></i><span>DSL 校验通过 · schema + 语义锚定全部干净${preview}</span>`;
   } else {
     banner.hidden = false;
     banner.className = 'dslw-val-banner bad';
-    banner.innerHTML = `<i data-lucide="alert-triangle"></i><span>DSL 校验发现 <b>${v.issues.length}</b> 处问题（schema / 悬空引用 / 锚定）—— 已标红画布 <b>${v.nodeErrs.size}</b> 节点 / <b>${v.edgeErrs.size}</b> 边</span>`;
+    banner.innerHTML = `<i data-lucide="alert-triangle"></i><span>DSL 校验发现 <b>${v.issues.length}</b> 处问题（schema / 悬空引用 / 锚定）${preview} —— 已标红画布 <b>${v.nodeErrs.size}</b> 节点 / <b>${v.edgeErrs.size}</b> 边</span>`;
   }
   icons();
 }
@@ -1524,6 +1641,9 @@ function refreshRegistry(forceOpen?: boolean) {
   $('#registry-close')!.addEventListener('click', () => { state.registryOpen = false; registryEl.classList.remove('is-open'); });
   registryEl.querySelectorAll<HTMLElement>('[data-nid]').forEach((n) =>
     n.addEventListener('click', () => { const id = n.dataset.nid!; selectNode(id, { suppressToast: true }); focusOn(id); }));
+  // 阶段 B · P2 引用图谱：点「引用」按钮切换该数据名的高亮与引用位置面板（阻止冒泡到行定位）
+  registryEl.querySelectorAll<HTMLElement>('[data-ref]').forEach((b) =>
+    b.addEventListener('click', (e) => { e.stopPropagation(); toggleRefGraph(b.dataset.ref!); }));
 }
 function issueHtml(iss: RegistryIssue): string {
   return `<div class="dslw-regissue"><span class="dslw-badge ${iss.tagCls}">${esc(iss.tag)}</span><div><div class="dslw-regissue-title">${esc(iss.title)}</div><div class="dslw-regissue-desc">${esc(iss.desc)}</div></div></div>`;
@@ -1533,13 +1653,90 @@ function nameHtml(d: DataName): string {
   const cons = d.consumers.length
     ? d.consumers.map((c) => `<span class="dslw-regname-consumer" data-nid="${c.id}" title="定位：${esc(c.label)}">${esc(c.label)}</span>`).join('')
     : '<span class="dslw-muted">—</span>';
-  return `<div class="dslw-regname" data-nid="${d.producer.id}">
+  const active = state.refName === d.key ? ' active' : '';
+  return `<div class="dslw-regname${active}" data-nid="${d.producer.id}">
     <div class="dslw-regname-row">
       <b>${esc(d.name)}</b>${many}
+      <button class="dslw-regname-ref${active ? ' on' : ''}" data-ref="${esc(d.key)}" title="引用图谱：高亮定义位置与全部引用（go-to-def / 引用）"><i data-lucide="git-fork"></i>${active ? '收起' : '引用'}</button>
       <span class="dslw-regname-producer" title="产出者">← ${esc(d.producer.label)}</span>
     </div>
     <div class="dslw-regname-cons"><span class="dslw-regname-cons-label">消费:</span>${cons}</div>
   </div>`;
+}
+
+/* ================= 阶段 B · P2 数据名引用图谱 =================
+   LSP 级「go-to-def / 引用」：点注册表数据名的「引用」按钮 →
+   ① 画布高亮定义节点(产出者·品牌色) + 引用节点(消费方·琥珀色) + 相关 flow 边
+   ② 右侧面板切换为「定义位置 + 引用位置」清单，每项可点击定位 */
+function refData(): DataName | null {
+  if (!state.refName || !state.reg) return null;
+  return state.reg.names.find((d) => d.key === state.refName) ?? null;
+}
+function toggleRefGraph(key: string) {
+  if (state.refName === key) { clearRefGraph(); return; }
+  const d = state.reg?.names.find((x) => x.key === key);
+  if (!d) return;
+  state.refName = key;
+  renderNodes();
+  renderConnections();
+  renderPanel();
+  refreshRegistry(false);
+  toast(`引用图谱 · ${d.name}：1 定义 + ${d.consumers.length} 引用`, 'git-fork');
+}
+function clearRefGraph() {
+  state.refName = null;
+  renderNodes();
+  renderConnections();
+  renderPanel();
+  refreshRegistry(false);
+}
+function refNodeRow(id: string, via: string): string {
+  const n = nodeInView(id);
+  if (!n) return '';
+  return `<div class="dslw-ref-item" data-ref-go="${esc(id)}" title="定位：${esc(n.label)}">
+    <i data-lucide="${iconFor(n)}"></i>
+    <span class="dslw-ref-item-label">${esc(n.label)}</span>
+    ${via ? `<span class="dslw-ref-item-via">${esc(via)}</span>` : ''}
+    <span class="dslw-ref-item-go"><i data-lucide="corner-down-right"></i>定位</span>
+  </div>`;
+}
+function renderRefPanel(d: DataName) {
+  const defNode = nodeInView(d.producer.id);
+  const defHtml = defNode
+    ? refNodeRow(d.producer.id, '定义位置')
+    : `<div class="dslw-empty">产出者不在当前视图（可能在子图），先下钻定位</div>`;
+  const useHtml = d.consumers.length
+    ? d.consumers.map((c) => refNodeRow(c.id, c.via)).join('')
+    : `<div class="dslw-empty">该数据名暂无消费方（产出后无人引用）</div>`;
+  panel.innerHTML = `
+    <div class="dslw-panel-header">
+      <button class="dslw-panel-close" id="panel-close" title="关闭面板"><i data-lucide="x"></i></button>
+      <span class="dslw-badge dslw-badge-info">引用图谱</span>
+      <div class="dslw-panel-title">数据名 · ${esc(d.name)}</div>
+      <div class="dslw-panel-subtitle">产出者 → 消费方 · 靠数据名匹配（免连线）</div>
+      <div class="dslw-panel-header-sub">${esc(d.producer.label)} 产出 · ${d.consumers.length} 处引用${d.consumers.length > 1 ? '（类数据池，多节点共享）' : ''}</div>
+    </div>
+    <div class="dslw-panel-body">
+      <div class="dslw-ref-sec-t">定义位置 <span class="dslw-ref-count">1</span></div>
+      <div class="dslw-ref-list">${defHtml}</div>
+      <div class="dslw-ref-sec-t">引用位置 <span class="dslw-ref-count">${d.consumers.length}</span></div>
+      <div class="dslw-ref-list">${useHtml}</div>
+      <div class="dslw-ref-note"><i data-lucide="info"></i>点卡片定位节点；引用关系来自 DSL 的 flow 边（数据名匹配），改 DSL 即实时更新</div>
+    </div>
+    <div class="dslw-ref-foot">
+      <button class="dslw-ref-exit" id="ref-exit"><i data-lucide="x"></i>退出引用图谱</button>
+    </div>`;
+  icons();
+  $('#panel-close')!.addEventListener('click', () => { clearRefGraph(); panel.classList.remove('is-open'); });
+  panel.querySelectorAll<HTMLElement>('[data-ref-go]').forEach((el) =>
+    el.addEventListener('click', () => {
+      const id = el.dataset.refGo!;
+      clearRefGraph(); // 退出图谱：回到节点面板看定义/引用详情
+      selectNode(id, { suppressToast: true });
+      focusOn(id);
+    }));
+  $('#ref-exit')!.addEventListener('click', clearRefGraph);
+  panel.classList.add('is-open');
 }
 
 /* ================= 来源接线编辑器（V2 · 语义层改来源） ================= */
@@ -1747,7 +1944,7 @@ function bindStatic() {
   sources.forEach((s) => sel.add(new Option(s.label, s.id)));
   sel.addEventListener('change', () => {
     const src = sources.find((s) => s.id === sel.value);
-    if (src) loadProject(src.project, false, src.rawDsl);
+    if (src) loadProject(src.project, false, src.rawDsl, true);
   });
 }
 
@@ -1879,7 +2076,14 @@ function cancelSwap() {
 
 /* ================= 选择 ================= */
 function selectNode(id: string, opts?: { suppressToast?: boolean }) {
-  if (state.selectedId === id) { panel.classList.add('is-open'); return; }
+  // 阶段 B · P2：选中节点即退出数据名引用图谱（画布高亮一并清除，面板切回节点详情）
+  const exitingRef = !!state.refName;
+  if (exitingRef) state.refName = null;
+  if (state.selectedId === id) {
+    if (exitingRef) { renderNodes(); renderPanel(); renderConnections(); refreshRegistry(false); }
+    panel.classList.add('is-open');
+    return;
+  }
   state.selectedId = id;
   renderNodes();
   renderPanel();
@@ -1888,6 +2092,7 @@ function selectNode(id: string, opts?: { suppressToast?: boolean }) {
 }
 function clearSelection() {
   state.selectedId = '';
+  state.refName = null; // 阶段 B · P2：点空白同时退出引用图谱（取消高亮）
   panel.innerHTML = `<div class="dslw-panel-body"><div class="dslw-empty">在沙盘上点击一个节点，查看它的详情、问题清单与参数</div></div>`;
   renderNodes();
   renderConnections(); // 收起埋点
@@ -1905,11 +2110,11 @@ async function init() {
   if (live) {
     currentProjectDir = live.projectDir;
     currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
-    loadProject(live.source.project, true, live.source.rawDsl);
+    loadProject(live.source.project, true, live.source.rawDsl, true);
     toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
     (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
   } else {
-    loadProject(sources[0].project, true, sources[0].rawDsl);
+    loadProject(sources[0].project, true, sources[0].rawDsl, true);
     toast('未连接 design-canvas API，已用本地快照', 'info');
     (window as any).__dslwLive = { connected: false };
   }
@@ -1972,5 +2177,12 @@ async function init() {
     this._saved = null;
     return true;
   },
+};
+// 阶段 B · P2 自测钩子：数据名引用图谱（驱动验证脚本，不参与业务路径）
+(window as any).__dslwRef = {
+  state,
+  refData,
+  toggleRefGraph,
+  clearRefGraph,
 };
 init();

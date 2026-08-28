@@ -1326,3 +1326,109 @@ button { font-family: inherit; }
 }
 @keyframes dslw-val-edge-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
+/* ================= 阶段 B · P1 DSL 预览沙盘（源码页签编辑器） ================= */
+.dslw-sv-btn.primary {
+  background: var(--dslw-brand); border-color: var(--dslw-brand); color: #fff; font-weight: 600;
+}
+.dslw-sv-btn.primary:hover { background: var(--dslw-brand-strong, #1d4ed8); color: #fff; }
+/* 编辑状态条：ok=绿 / bad=红，紧随工具栏 */
+.dslw-sv-editstatus {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 7px 12px; margin-bottom: 8px; border-radius: 8px;
+  font-size: 12px; font-weight: 500; border: 1px solid var(--dslw-border);
+}
+.dslw-sv-editstatus svg { width: 14px; height: 14px; flex-shrink: 0; }
+.dslw-sv-editstatus.ok { background: rgba(240, 253, 244, 0.7); color: #15803d; border-color: #bbf7d0; }
+.dslw-sv-editstatus.bad { background: rgba(254, 242, 242, 0.8); color: #b91c1c; border-color: #fecaca; }
+.dslw-sv-editstatus-hint { color: var(--dslw-muted-foreground); font-weight: 400; font-size: 11px; }
+/* 编辑器：等宽、占满剩余高度、可滚动 */
+.dslw-sv-editor {
+  width: 100%; min-height: 320px; height: calc(100% - 150px);
+  padding: 12px 14px; box-sizing: border-box; resize: vertical;
+  font-family: var(--dslw-font-mono); font-size: 12px; line-height: 1.6;
+  color: var(--dslw-foreground); background: var(--dslw-canvas-bg);
+  border: 1px solid var(--dslw-border); border-radius: 10px; outline: none;
+  tab-size: 2; white-space: pre; overflow: auto;
+}
+.dslw-sv-editor:focus { border-color: var(--dslw-brand); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15); }
+
+/* ================= 阶段 B · P2 数据名引用图谱 =================
+   go-to-def / 引用：定义节点=品牌蓝实线光晕，引用节点=琥珀色虚线光晕 */
+.dslw-node.dslw-node-ref.def {
+  border-color: var(--dslw-brand); border-width: 2px;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.20), 0 0 16px rgba(37, 99, 235, 0.35), var(--dslw-shadow);
+  z-index: 4;
+}
+.dslw-node.dslw-node-ref.use {
+  border-color: var(--dslw-warning); border-width: 2px; border-style: dashed;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.16), 0 0 12px rgba(217, 119, 6, 0.28), var(--dslw-shadow);
+  z-index: 4;
+}
+/* 节点右上角 定义/引用 角标（与校验错误/探针/异常角标同角落，仅激活图谱时出现） */
+.dslw-node-refbadge {
+  position: absolute; top: 8px; right: 8px; z-index: 7;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  font-family: var(--dslw-font-mono); cursor: default;
+}
+.dslw-node-refbadge svg { width: 10px; height: 10px; }
+.dslw-node-refbadge.def { background: var(--dslw-brand); color: #fff; box-shadow: 0 1px 5px rgba(37, 99, 235, 0.5); }
+.dslw-node-refbadge.use { background: var(--dslw-warning); color: #fff; box-shadow: 0 1px 5px rgba(217, 119, 6, 0.5); }
+/* 引用图谱激活的 flow 边：产出→ 实线蓝 / 消费→ 虚线橙 */
+.dslw-connections path.flow-reveal.ref.in { stroke: var(--dslw-brand); stroke-width: 1.8; }
+.dslw-connections path.flow-reveal.ref.out { stroke: var(--dslw-warning); stroke-width: 1.8; stroke-dasharray: 6 4; }
+/* 注册表数据名行的「引用」按钮 + 激活态 */
+.dslw-regname-ref {
+  display: inline-flex; align-items: center; gap: 3px;
+  border: 1px solid var(--dslw-border); background: #fff; color: var(--dslw-brand);
+  border-radius: 6px; padding: 1px 7px; font-size: 10.5px; font-weight: 600; cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.dslw-regname-ref:hover { background: var(--dslw-brand); color: #fff; border-color: var(--dslw-brand); }
+.dslw-regname-ref.on { background: var(--dslw-brand); color: #fff; border-color: var(--dslw-brand); }
+.dslw-regname-ref svg { width: 11px; height: 11px; }
+.dslw-regname.active { border-color: var(--dslw-brand); background: rgba(37, 99, 235, 0.05); }
+/* 右侧面板 · 引用图谱视图（定义位置 + 引用位置） */
+.dslw-ref-sec-t {
+  display: flex; align-items: center; gap: 6px; margin: 2px 0 6px;
+  font-size: 12px; font-weight: 700; color: var(--dslw-foreground);
+}
+.dslw-ref-count {
+  background: var(--dslw-muted); color: var(--dslw-muted-foreground);
+  border-radius: 999px; padding: 0 7px; font-size: 10.5px; font-weight: 700;
+  font-family: var(--dslw-font-mono);
+}
+.dslw-ref-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.dslw-ref-item {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+  border: 1px solid var(--dslw-border); border-radius: 8px; background: #fff; cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.dslw-ref-item:hover { border-color: var(--dslw-brand); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12); }
+.dslw-ref-item > svg { width: 14px; height: 14px; color: var(--dslw-brand); flex-shrink: 0; }
+.dslw-ref-item-label { font-size: 13px; font-weight: 600; color: var(--dslw-foreground); }
+.dslw-ref-item-via { font-size: 11px; color: var(--dslw-muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dslw-ref-item-go {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 3px;
+  font-size: 10.5px; font-weight: 600; color: var(--dslw-brand); opacity: 0; transition: opacity 0.15s;
+}
+.dslw-ref-item:hover .dslw-ref-item-go { opacity: 1; }
+.dslw-ref-item-go svg { width: 11px; height: 11px; }
+.dslw-ref-note {
+  display: flex; align-items: flex-start; gap: 6px; margin-top: 2px;
+  font-size: 11px; color: var(--dslw-muted-foreground); line-height: 1.5;
+}
+.dslw-ref-note svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--dslw-brand); margin-top: 1px; }
+.dslw-ref-foot {
+  display: flex; justify-content: flex-end; padding: 10px 14px;
+  border-top: 1px solid var(--dslw-border); background: var(--dslw-muted, #f4f4f5);
+}
+.dslw-ref-exit {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--dslw-border); background: #fff; color: var(--dslw-foreground);
+  border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.dslw-ref-exit:hover { border-color: var(--dslw-destructive); color: var(--dslw-destructive); }
+.dslw-ref-exit svg { width: 13px; height: 13px; }
+
+
