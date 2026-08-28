@@ -1,0 +1,670 @@
+/* ============================================================
+   阶段 C · 批注层（Annotation Overlay）
+   在现有画布世界层（#canvas-world）上叠加一个 SVG 覆盖层，提供六件套手绘批注工具：
+   选择 / 抓手 / 高亮笔 / 箭头 / 便签 / 文本。
+   · 数据模型：DSL 顶层 canvas_notes 数组，坐标 = 世界坐标（world px），随 world transform 缩放平移
+   · 持久化：真实后端 GET/POST /api/canvas-notes（防抖 800ms）；离线仅内存不落盘
+   · 交互隔离：批注模式关闭时覆盖层 pointer-events:none，原画布（拖节点/平移/选中/下钻）完全不受影响
+   · 状态锚定：批注按「当前 diagram 坐标系」存储，跨子图不重排（坐标非连续，属阶段 C 已知边界，
+     后续阶段再锚定到数据名/节点 id）
+   ============================================================ */
+import { createIcons, icons as lucideIcons } from 'lucide';
+import { API_BASE } from './data/api';
+
+export type NoteType = 'highlight' | 'arrow' | 'sticky' | 'text';
+
+export interface AnnotationNote {
+  id: string;
+  type: NoteType;
+  points?: number[][];        // highlight 自由笔迹 / arrow 首尾点
+  x?: number; y?: number;     // sticky / text 锚点
+  w?: number; h?: number;     // sticky / text 盒尺寸（世界 px）
+  text?: string;
+  color?: string;
+  strokeWidth?: number;
+  created?: string;
+}
+
+export type NoteTool = 'off' | 'select' | 'hand' | 'highlight' | 'arrow' | 'sticky' | 'text';
+
+export interface AnnoHost {
+  /** 主画布状态（引用，批注层直接复用缩放/平移；不拷贝避免两处状态漂移） */
+  state: { zoom: number; panX: number; panY: number };
+  viewport: HTMLElement;
+  world: HTMLElement;
+  canvas: HTMLElement;
+  nodesLayer: HTMLElement;
+  /** 当前真实 feature 名（真实后端时非 null；离线为 null → 仅内存） */
+  feature: () => string | null;
+  /** 平移时同步主画布 transform（复用 main.ts applyTransform） */
+  applyTransform: () => void;
+  toast?: (msg: string, icon?: string) => void;
+}
+
+const DEFAULT_COLORS: Record<NoteType, string> = {
+  highlight: '#fbbf24', arrow: '#ef4444', sticky: '#fde68a', text: '#1e293b',
+};
+const PALETTE = ['#fbbf24', '#ef4444', '#3b82f6', '#10b981', '#a855f7'];
+
+let host: AnnoHost;
+let svg: SVGSVGElement;
+let toolbarEl: HTMLElement;
+let ctxEl: HTMLElement;
+let active = false;                                   // 批注模式总开关
+let tool: NoteTool = 'select';
+let color = PALETTE[0];
+let notes: AnnotationNote[] = [];
+let selectedId: string | null = null;
+let editingId: string | null = null;
+let editingBox: HTMLTextAreaElement | null = null;
+let saveTimer: number | null = null;
+let drawing: { type: 'highlight' | 'arrow'; noteId: string; points: number[][] } | null = null;
+let drag: { id: string; offX: number; offY: number } | null = null;
+let pan: { startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean } | null = null;
+let draft: SVGPathElement | null = null;
+
+const uid = () =>
+  'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const safeId = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, '_');
+const esc = (s: unknown): string =>
+  String(s ?? '').replace(/[&<>"]/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;');
+
+/* ---------------- 坐标换算：屏幕(client) ↔ 世界(world) ---------------- */
+function toWorld(e: PointerEvent): [number, number] {
+  const r = host.viewport.getBoundingClientRect();
+  return [
+    (e.clientX - r.left - host.state.panX) / host.state.zoom,
+    (e.clientY - r.top - host.state.panY) / host.state.zoom,
+  ];
+}
+function worldToCanvas(x: number, y: number): [number, number] {
+  return [x * host.state.zoom + host.state.panX, y * host.state.zoom + host.state.panY];
+}
+
+function polylineD(pts: number[][]): string {
+  if (!pts.length) return '';
+  return 'M' + pts.map((p) => `${p[0]},${p[1]}`).join(' L');
+}
+
+/* ---------------- 渲染 ---------------- */
+function markerDefsHtml(): string {
+  const cols = new Set<string>([
+    ...PALETTE,
+    color,
+    ...notes.filter((n) => n.type === 'arrow').map((n) => n.color || DEFAULT_COLORS.arrow),
+  ]);
+  let s = '<defs>';
+  cols.forEach((c) => {
+    const id = safeId(c);
+    s += `<marker id="note-arrowhead-${id}" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto">` +
+      `<path d="M0,0 L11,5.5 L0,11 Z" fill="${c}"/></marker>`;
+  });
+  s += '</defs>';
+  return s;
+}
+
+function noteSvg(n: AnnotationNote): string {
+  const sel = n.id === selectedId ? ' is-sel' : '';
+  const c = n.color || DEFAULT_COLORS[n.type];
+  if (n.type === 'highlight') {
+    const d = polylineD(n.points || []);
+    const sw = n.strokeWidth ?? 12;
+    return `<g class="note${sel}" data-nid="${n.id}" data-type="highlight">` +
+      `<path class="note-hit" d="${d}" stroke="transparent" stroke-width="${sw + 16}" fill="none"/>` +
+      `<path class="note-highlight" d="${d}" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+      `</g>`;
+  }
+  if (n.type === 'arrow') {
+    const p = n.points || [];
+    if (p.length < 2) return '';
+    const [x1, y1] = p[0];
+    const [x2, y2] = p[p.length - 1];
+    const d = `M${x1},${y1} L${x2},${y2}`;
+    const sw = n.strokeWidth ?? 3;
+    return `<g class="note${sel}" data-nid="${n.id}" data-type="arrow">` +
+      `<path class="note-hit" d="${d}" stroke="transparent" stroke-width="${sw + 12}" fill="none"/>` +
+      `<path class="note-arrow" d="${d}" stroke="${c}" stroke-width="${sw}" marker-end="url(#note-arrowhead-${safeId(c)})" fill="none" stroke-linecap="round"/>` +
+      `</g>`;
+  }
+  if (n.type === 'sticky') {
+    return `<g class="note${sel}" data-nid="${n.id}" data-type="sticky">` +
+      `<foreignObject class="note-fo" x="${n.x ?? 0}" y="${n.y ?? 0}" width="${n.w ?? 160}" height="${n.h ?? 104}">` +
+      `<div class="note-sticky" style="background:${c};">${esc(n.text ?? '')}</div>` +
+      `</foreignObject></g>`;
+  }
+  // text：深墨文字 + 所选颜色作左侧色条点缀（任意调色板颜色下都保证可读）
+  return `<g class="note${sel}" data-nid="${n.id}" data-type="text">` +
+    `<foreignObject class="note-fo" x="${n.x ?? 0}" y="${n.y ?? 0}" width="${n.w ?? 160}" height="${n.h ?? 40}">` +
+    `<div class="note-text" style="border-left-color:${c};">${esc(n.text ?? '')}</div>` +
+    `</foreignObject></g>`;
+}
+
+function renderNotes() {
+  if (!svg) return;
+  svg.innerHTML = markerDefsHtml() + notes.map(noteSvg).join('');
+}
+
+/* ---------------- 文本测量（世界 px 下用 14px 字体测） ---------------- */
+const measurer = document.createElement('div');
+measurer.style.cssText =
+  'position:absolute;visibility:hidden;left:-9999px;top:0;' +
+  'font:14px/1.45 var(--dslw-font-ui, system-ui);white-space:pre-wrap;word-break:break-word;';
+document.body.appendChild(measurer);
+
+function autosizeText(n: AnnotationNote) {
+  const padX = 16, padY = 12;
+  measurer.style.width = 'max-content';
+  measurer.textContent = n.text || '';
+  const natural = measurer.scrollWidth + padX * 2;
+  n.w = Math.max(48, Math.min(420, Math.round(natural)));
+  measurer.style.width = (n.w - padX * 2) + 'px';
+  measurer.textContent = n.text || '';
+  n.h = Math.max(26, measurer.scrollHeight + padY);
+}
+function autosizeSticky(n: AnnotationNote) {
+  const padX = 20, padY = 16;
+  n.w = n.w ?? 160;
+  measurer.style.width = (n.w - padX) + 'px';
+  measurer.textContent = n.text || '';
+  n.h = Math.max(104, measurer.scrollHeight + padY);
+}
+
+/* ---------------- 便签/文本编辑（屏幕空间 textarea 覆盖层） ---------------- */
+function beginEdit(id: string) {
+  const n = notes.find((x) => x.id === id);
+  if (!n || (n.type !== 'sticky' && n.type !== 'text')) return;
+  closeEditor();
+  editingId = id;
+  const [sx, sy] = worldToCanvas(n.x ?? 0, n.y ?? 0);
+  const z = host.state.zoom;
+  const ta = document.createElement('textarea');
+  ta.className = 'dslw-note-editor';
+  ta.value = n.text ?? '';
+  ta.style.left = sx + 'px';
+  ta.style.top = sy + 'px';
+  ta.style.width = ((n.w ?? 120) * z) + 'px';
+  ta.style.height = ((n.h ?? 40) * z) + 'px';
+  ta.style.fontSize = Math.max(11, 13 * z) + 'px';
+  host.canvas.appendChild(ta);
+  editingBox = ta;
+  ta.focus();
+  ta.select();
+  ta.addEventListener('blur', () => commitEdit());
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      cancelEdit();
+    } else if (e.key === 'Enter' && n.type === 'text' && !e.shiftKey) {
+      e.preventDefault();
+      ta.blur();
+    }
+  });
+}
+function closeEditor() {
+  editingId = null;
+  if (editingBox) {
+    editingBox.remove();
+    editingBox = null;
+  }
+}
+function cancelEdit() {
+  const id = editingId;
+  closeEditor();
+  if (id && notes.find((x) => x.id === id)?.type === 'text') {
+    notes = notes.filter((x) => x.id !== id);
+    if (selectedId === id) selectedId = null;
+    renderNotes();
+    scheduleSave();
+  }
+}
+function commitEdit() {
+  const id = editingId;
+  const ta = editingBox;
+  closeEditor();
+  if (!id || !ta) return;
+  const n = notes.find((x) => x.id === id);
+  if (!n) return;
+  const val = ta.value.replace(/\s+$/g, '');
+  if (n.type === 'text' && !val.trim()) {
+    notes = notes.filter((x) => x.id !== id);
+    if (selectedId === id) selectedId = null;
+  } else {
+    n.text = val;
+    if (n.type === 'text') autosizeText(n);
+    else autosizeSticky(n);
+  }
+  renderNotes();
+  updateCtx();
+  scheduleSave();
+}
+
+/* ---------------- 工具栏 ---------------- */
+function buildToolbar() {
+  toolbarEl = document.createElement('div');
+  toolbarEl.className = 'dslw-note-toolbar';
+  toolbarEl.hidden = true;
+
+  const tools = document.createElement('div');
+  tools.className = 'dslw-note-tools';
+  const defs: Array<[NoteTool, string, string]> = [
+    ['select', 'mouse-pointer-2', '选择'],
+    ['hand', 'hand', '抓手（平移）'],
+    ['highlight', 'pen-line', '高亮笔'],
+    ['arrow', 'move-up-right', '箭头'],
+    ['sticky', 'sticky-note', '便签'],
+    ['text', 'type', '文本'],
+  ];
+  for (const [t, ic, label] of defs) {
+    const b = document.createElement('button');
+    b.className = 'dslw-note-tool';
+    b.dataset.tool = t;
+    b.title = label;
+    b.innerHTML = `<i data-lucide="${ic}"></i>`;
+    b.addEventListener('click', () => setTool(t));
+    tools.appendChild(b);
+  }
+  const exitBtn = document.createElement('button');
+  exitBtn.className = 'dslw-note-tool dslw-note-exit';
+  exitBtn.title = '退出批注';
+  exitBtn.innerHTML = '<i data-lucide="x"></i>';
+  exitBtn.addEventListener('click', () => setActive(false));
+  tools.appendChild(exitBtn);
+
+  const swatches = document.createElement('div');
+  swatches.className = 'dslw-note-swatches';
+  PALETTE.forEach((c) => {
+    const s = document.createElement('button');
+    s.className = 'dslw-note-swatch' + (c === color ? ' active' : '');
+    s.style.background = c;
+    s.title = c;
+    s.addEventListener('click', () => {
+      color = c;
+      updateSwatches();
+    });
+    swatches.appendChild(s);
+  });
+
+  ctxEl = document.createElement('div');
+  ctxEl.className = 'dslw-note-ctx';
+
+  toolbarEl.append(tools, swatches, ctxEl);
+  host.canvas.appendChild(toolbarEl);
+}
+
+function updateSwatches() {
+  toolbarEl.querySelectorAll<HTMLElement>('.dslw-note-swatch').forEach((s) => {
+    s.classList.toggle('active', s.style.background === color);
+  });
+}
+function updateCtx() {
+  if (!ctxEl) return;
+  ctxEl.innerHTML = '';
+  if (selectedId) {
+    const del = document.createElement('button');
+    del.className = 'dslw-note-ctx-btn';
+    del.innerHTML = '<i data-lucide="trash-2"></i> 删除所选';
+    del.addEventListener('click', () => deleteSelected());
+    ctxEl.appendChild(del);
+  }
+  const clear = document.createElement('button');
+  clear.className = 'dslw-note-ctx-btn';
+  clear.innerHTML = '<i data-lucide="eraser"></i> 清空批注';
+  clear.addEventListener('click', () => clearAll());
+  ctxEl.appendChild(clear);
+  const count = document.createElement('span');
+  count.className = 'dslw-note-count';
+  count.textContent = `${notes.length} 条批注`;
+  ctxEl.appendChild(count);
+  try { createIcons({ icons: lucideIcons }); } catch { /* 图标降级 */ }
+}
+function updateToolbar() {
+  toolbarEl.querySelectorAll<HTMLElement>('.dslw-note-tool').forEach((b) => {
+    b.classList.toggle('active', active && b.dataset.tool === tool);
+  });
+  updateSwatches();
+  updateCtx();
+}
+
+/* ---------------- 模式开关 ---------------- */
+export function setActive(on: boolean): void {
+  active = on;
+  if (on && tool === 'off') tool = 'select';
+  if (!on) {
+    tool = 'off';
+    closeEditor();
+    cancelDrawing();
+    selectedId = null;
+  }
+  toolbarEl.hidden = !on;
+  svg.classList.toggle('active', on);
+  svg.dataset.tool = tool;
+  host.canvas.classList.toggle('is-annotating', on);
+  const toggle = host.canvas.querySelector<HTMLElement>('#note-toggle');
+  toggle?.classList.toggle('is-on', on);
+  if (on) toast('批注层已开启：选择/抓手/高亮/箭头/便签/文本', 'pen-tool');
+  else toast('已退出批注层', 'x');
+  updateToolbar();
+}
+export function setTool(t: NoteTool): void {
+  if (!active && t !== 'off') return;
+  tool = t;
+  closeEditor();
+  cancelDrawing();
+  svg.dataset.tool = tool;
+  updateToolbar();
+}
+
+function cancelDrawing() {
+  drawing = null;
+  drag = null;
+  pan = null;
+  if (draft) {
+    draft.remove();
+    draft = null;
+  }
+  host.viewport.classList.remove('is-panning');
+}
+
+/* ---------------- 批注增删 ---------------- */
+function deleteSelected() {
+  if (!selectedId) return;
+  notes = notes.filter((n) => n.id !== selectedId);
+  selectedId = null;
+  renderNotes();
+  updateCtx();
+  scheduleSave();
+}
+function clearAll() {
+  notes = [];
+  selectedId = null;
+  renderNotes();
+  updateCtx();
+  scheduleSave();
+}
+function selectNote(id: string) {
+  selectedId = id;
+  updateCtx();
+  renderNotes();
+}
+function clearSelection() {
+  if (selectedId) {
+    selectedId = null;
+    updateCtx();
+    renderNotes();
+  }
+}
+
+/* ---------------- 指针交互 ---------------- */
+function onSvgPointerDown(e: PointerEvent) {
+  if (!active) return;
+  e.stopPropagation(); // 阻断主画布 viewport 的平移/选中，避免两套手势打架
+  const wpt = toWorld(e);
+  if (tool === 'hand') {
+    startPan(e);
+    return;
+  }
+  if (tool === 'select') {
+    const el = (e.target as Element).closest?.('.note') as SVGElement | null;
+    if (el) {
+      const id = el.getAttribute('data-nid')!;
+      selectNote(id);
+      const n = notes.find((x) => x.id === id)!;
+      drag = { id, offX: wpt[0] - (n.x ?? 0), offY: wpt[1] - (n.y ?? 0) };
+      e.preventDefault();
+      svg.setPointerCapture(e.pointerId);
+    } else {
+      clearSelection();
+      startPan(e);
+    }
+    return;
+  }
+  if (tool === 'highlight' || tool === 'arrow') {
+    e.preventDefault();
+    const id = uid();
+    notes.push({
+      id, type: tool, points: [wpt],
+      color, strokeWidth: tool === 'highlight' ? 12 : 3,
+      created: new Date().toISOString(),
+    });
+    selectedId = id;
+    drawing = { type: tool, noteId: id, points: [wpt] };
+    svg.setPointerCapture(e.pointerId);
+    showDraft();
+    return;
+  }
+  if (tool === 'sticky' || tool === 'text') {
+    e.preventDefault();
+    const id = uid();
+    notes.push({
+      id, type: tool,
+      x: Math.round(wpt[0]), y: Math.round(wpt[1]),
+      w: 160, h: tool === 'sticky' ? 104 : 40,
+      text: '', color, created: new Date().toISOString(),
+    });
+    selectedId = id;
+    renderNotes();
+    beginEdit(id);
+  }
+}
+
+function onSvgPointerMove(e: PointerEvent) {
+  if (!active) return;
+  if (pan) {
+    const dx = e.clientX - pan.startX, dy = e.clientY - pan.startY;
+    if (!pan.moved && Math.hypot(dx, dy) > 4) pan.moved = true;
+    if (!pan.moved) return;
+    host.state.panX = pan.startPanX + dx;
+    host.state.panY = pan.startPanY + dy;
+    host.viewport.classList.add('is-panning');
+    host.applyTransform();
+    return;
+  }
+  if (drag) {
+    const wpt = toWorld(e);
+    const n = notes.find((x) => x.id === drag!.id);
+    if (n) {
+      n.x = Math.round(wpt[0] - drag!.offX);
+      n.y = Math.round(wpt[1] - drag!.offY);
+    }
+    renderNotes();
+    return;
+  }
+  if (drawing) {
+    const wpt = toWorld(e);
+    const pts = drawing.points;
+    const last = pts[pts.length - 1];
+    const minD = drawing.type === 'highlight' ? 1.5 : 2.5;
+    if (Math.hypot(wpt[0] - last[0], wpt[1] - last[1]) < minD) return;
+    pts.push(wpt);
+    updateDraft();
+  }
+}
+
+function onSvgPointerUp() {
+  if (!active) return;
+  if (pan) {
+    host.viewport.classList.remove('is-panning');
+    pan = null;
+    return;
+  }
+  if (drag) {
+    drag = null;
+    renderNotes();
+    scheduleSave();
+    return;
+  }
+  if (drawing) {
+    const d = drawing;
+    drawing = null;
+    if (draft) {
+      draft.remove();
+      draft = null;
+    }
+    const n = notes.find((x) => x.id === d.noteId);
+    if (n) {
+      const pts = d.points;
+      const tooShort =
+        d.type === 'highlight' ? pts.length < 4
+          : pts.length < 2 || Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) < 6;
+      if (tooShort) {
+        notes = notes.filter((x) => x.id !== n.id);
+        if (selectedId === n.id) selectedId = null;
+      } else {
+        n.points = pts;
+      }
+    }
+    renderNotes();
+    updateCtx();
+    scheduleSave();
+  }
+}
+
+function startPan(e: PointerEvent) {
+  pan = {
+    startX: e.clientX, startY: e.clientY,
+    startPanX: host.state.panX, startPanY: host.state.panY,
+    moved: false,
+  };
+  svg.setPointerCapture(e.pointerId);
+}
+
+function showDraft() {
+  if (!draft) {
+    draft = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    draft.id = 'note-draft';
+    draft.setAttribute('fill', 'none');
+    svg.appendChild(draft);
+  }
+  updateDraft();
+}
+function updateDraft() {
+  if (!draft || !drawing) return;
+  const pts = drawing.points;
+  draft.style.opacity = drawing.type === 'highlight' ? '0.55' : '0.8';
+  if (drawing.type === 'highlight') {
+    draft.setAttribute('d', polylineD(pts));
+    draft.setAttribute('stroke', color);
+    draft.setAttribute('stroke-width', '12');
+    draft.setAttribute('stroke-linecap', 'round');
+    draft.setAttribute('stroke-linejoin', 'round');
+  } else {
+    const [x1, y1] = pts[0];
+    const [x2, y2] = pts[pts.length - 1];
+    draft.setAttribute('d', `M${x1},${y1} L${x2},${y2}`);
+    draft.setAttribute('stroke', color);
+    draft.setAttribute('stroke-width', '3');
+    draft.setAttribute('stroke-linecap', 'round');
+    draft.setAttribute('marker-end', `url(#note-arrowhead-${safeId(color)})`);
+  }
+}
+
+/* ---------------- 持久化（防抖写后端 + 加载恢复） ---------------- */
+function scheduleSave() {
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    void saveNotes();
+  }, 800);
+}
+async function saveNotes(): Promise<void> {
+  const f = host.feature();
+  if (!f) return; // 离线：仅内存
+  try {
+    await fetch(API_BASE + '/api/canvas-notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ feature: f, canvas_notes: notes }),
+    });
+  } catch {
+    /* 网络抖动不打断批注，下次变更再试 */
+  }
+}
+export async function loadNotes(feature: string | null): Promise<void> {
+  notes = [];
+  selectedId = null;
+  closeEditor();
+  if (feature) {
+    try {
+      const res = await fetch(API_BASE + '/api/canvas-notes?feature=' + encodeURIComponent(feature));
+      if (res.ok) {
+        const d = await res.json() as { canvas_notes?: AnnotationNote[] };
+        notes = Array.isArray(d.canvas_notes) ? d.canvas_notes : [];
+      }
+    } catch {
+      /* 离线 */
+    }
+  }
+  renderNotes();
+  updateCtx();
+}
+export function getNotes(): AnnotationNote[] {
+  return notes;
+}
+
+function toast(msg: string, icon?: string) {
+  if (host.toast) host.toast(msg, icon);
+}
+
+/* ---------------- 初始化 ---------------- */
+export function initAnnotations(h: AnnoHost): void {
+  host = h;
+  const NS = 'http://www.w3.org/2000/svg';
+  svg = document.createElementNS(NS, 'svg');
+  svg.id = 'annotations';
+  svg.classList.add('dslw-annotations');
+  svg.setAttribute('aria-hidden', 'true');
+  // 挂在 world 内、nodes-layer 之前（DOM 顺序：connections → probe-fx → annotations → nodes-layer）
+  host.world.insertBefore(svg, host.nodesLayer);
+
+  svg.addEventListener('pointerdown', onSvgPointerDown);
+  svg.addEventListener('pointermove', onSvgPointerMove);
+  svg.addEventListener('pointerup', onSvgPointerUp);
+  svg.addEventListener('pointercancel', () => cancelDrawing());
+  svg.addEventListener('dblclick', (e) => {
+    if (!active || tool !== 'select') return;
+    const el = (e.target as Element).closest?.('.note') as SVGElement | null;
+    if (!el) return;
+    const t = el.getAttribute('data-type');
+    if (t === 'sticky' || t === 'text') {
+      beginEdit(el.getAttribute('data-nid')!);
+      e.stopPropagation();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (!active) return;
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (selectedId) {
+        e.preventDefault();
+        deleteSelected();
+      }
+    } else if (e.key === 'Escape') {
+      if (editingId) cancelEdit();
+      else if (selectedId) clearSelection();
+      else setActive(false);
+    }
+  });
+
+  const toggle = host.canvas.querySelector<HTMLElement>('#note-toggle');
+  toggle?.addEventListener('click', () => setActive(!active));
+
+  buildToolbar();
+  renderNotes();
+  updateToolbar();
+
+  // 验收/自测钩子（verify_c.py 驱动，不参与业务路径）
+  (window as any).__dslwNotes = {
+    setActive,
+    setTool,
+    getNotes,
+    loadNotes,
+    clearAll,
+    selectedId: () => selectedId,
+    isActive: () => active,
+    currentTool: () => tool,
+    setColor: (c: string) => { color = c; updateSwatches(); },
+  };
+}

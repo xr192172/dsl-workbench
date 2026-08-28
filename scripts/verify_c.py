@@ -1,0 +1,156 @@
+"""阶段 C · 批注层验收：六件套工具 + 持久化（写后端 + 重载恢复）
+依赖：design-canvas serve 8123 + dsl-workbench dev 5173 均在运行（真实后端）。
+画法用真实 mouse 事件（pointer capture 正常），断言走 __dslwNotes 钩子。
+"""
+from playwright.sync_api import sync_playwright
+import urllib.request, json, time
+
+URL = "http://localhost:5173/"
+API = "http://127.0.0.1:8123"
+FEATURE = "death-source-fixture"
+
+def api_get_notes():
+    with urllib.request.urlopen(API + "/api/canvas-notes?feature=" + FEATURE, timeout=10) as r:
+        d = json.load(r)
+    return d.get("canvas_notes", [])
+
+def api_clear_notes():
+    req = urllib.request.Request(
+        API + "/api/canvas-notes",
+        data=json.dumps({"feature": FEATURE, "canvas_notes": []}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+def wait_for(page, expr, timeout=12000):
+    deadline = time.time() + timeout / 1000
+    while time.time() < deadline:
+        if page.evaluate(expr):
+            return True
+        page.wait_for_timeout(250)
+    return False
+
+def notes(page):
+    return page.evaluate("() => window.__dslwNotes.getNotes()")
+
+def svg_rect(page):
+    return page.evaluate("""() => {
+      const r = document.querySelector('#annotations').getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    }""")
+
+def draw(page, pts):
+    """在 #annotations 覆盖层上真实鼠标划线（client 坐标序列）"""
+    page.mouse.move(pts[0][0], pts[0][1])
+    page.mouse.down()
+    for p in pts[1:]:
+        page.mouse.move(p[0], p[1], steps=2)
+    page.mouse.up()
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.goto(URL)
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1200)
+
+    # Phase 0 · 真实后端 + 批注钩子
+    live = page.evaluate("() => window.__dslwLive || null")
+    print("LIVE:", live)
+    assert live and live.get("connected"), "未连接真实后端"
+    hook_ready = page.evaluate("() => !!window.__dslwNotes")
+    print("Hook ready:", hook_ready)
+    assert hook_ready, "缺 __dslwNotes 钩子"
+    rect = svg_rect(page)
+    print("SVG overlay rect:", rect)
+    assert rect["w"] > 100 and rect["h"] > 100, "批注覆盖层尺寸异常"
+
+    # Phase 1 · 开启批注层 → 覆盖层激活 + 工具栏出现
+    page.click("#note-toggle")
+    page.wait_for_timeout(300)
+    print("overlay active:", page.evaluate("() => document.querySelector('#annotations').classList.contains('active')"))
+    print("toolbar visible:", page.locator(".dslw-note-toolbar").is_visible())
+    assert page.evaluate("() => document.querySelector('#annotations').classList.contains('active')"), "覆盖层未激活"
+    assert page.locator(".dslw-note-toolbar").is_visible(), "工具栏未出现"
+
+    # Phase 2 · 高亮笔：画一条笔迹 → 生成 highlight 图元
+    page.click('.dslw-note-tool[data-tool="highlight"]')
+    page.wait_for_timeout(150)
+    cx = rect["x"] + rect["w"] / 2
+    cy = rect["y"] + rect["h"] / 2
+    draw(page, [(cx - 160, cy - 60), (cx - 80, cy - 20), (cx + 20, cy - 80), (cx + 120, cy - 10), (cx + 160, cy - 60)])
+    page.wait_for_timeout(200)
+    n = notes(page)
+    print("2. highlight notes:", len([x for x in n if x["type"] == "highlight"]))
+    assert any(x["type"] == "highlight" for x in n), "高亮笔未生成图元"
+
+    # Phase 3 · 箭头：画一条线段 → 生成 arrow 图元
+    page.click('.dslw-note-tool[data-tool="arrow"]')
+    page.wait_for_timeout(150)
+    draw(page, [(cx - 140, cy + 60), (cx + 140, cy + 80)])
+    page.wait_for_timeout(200)
+    n = notes(page)
+    print("3. arrow notes:", len([x for x in n if x["type"] == "arrow"]))
+    assert any(x["type"] == "arrow" for x in n), "箭头未生成图元"
+
+    # Phase 4 · 便签：点按放置 → 编辑框输入 → 失焦提交
+    page.click('.dslw-note-tool[data-tool="sticky"]')
+    page.wait_for_timeout(150)
+    page.mouse.click(rect["x"] + 140, rect["y"] + 120)
+    page.wait_for_timeout(200)
+    editor = page.locator("textarea.dslw-note-editor")
+    assert editor.count() > 0, "便签编辑框未出现"
+    editor.fill("这里需要人工复核")
+    editor.press("Tab")
+    page.wait_for_timeout(250)
+    n = notes(page)
+    sticky = [x for x in n if x["type"] == "sticky"]
+    print("4. sticky:", [(x.get("text"), round(x.get("x", 0)), round(x.get("y", 0))) for x in sticky])
+    assert sticky and sticky[0]["text"] == "这里需要人工复核", "便签文本未提交"
+
+    # Phase 5 · 文本：点按放置 → 输入 → Enter 提交
+    page.click('.dslw-note-tool[data-tool="text"]')
+    page.wait_for_timeout(150)
+    page.mouse.click(rect["x"] + 200, rect["y"] + 220)
+    page.wait_for_timeout(200)
+    editor = page.locator("textarea.dslw-note-editor")
+    assert editor.count() > 0, "文本编辑框未出现"
+    editor.fill("TODO: 补充边界")
+    editor.press("Enter")
+    page.wait_for_timeout(250)
+    n = notes(page)
+    txt = [x for x in n if x["type"] == "text"]
+    print("5. text:", [(x.get("text"), round(x.get("w", 0))) for x in txt])
+    assert txt and txt[0]["text"] == "TODO: 补充边界", "文本未提交"
+    page.screenshot(path="c_stage_created.png", full_page=False)
+
+    # Phase 6 · 持久化：防抖写后端 → GET 校验计数
+    ok = wait_for(page, f"() => window.__dslwNotes.getNotes().length >= {len(notes(page))}", 5000)
+    time.sleep(1.0)  # 等防抖 800ms + 请求落地
+    backend = api_get_notes()
+    print("6. backend notes count:", len(backend), "| frontend:", len(notes(page)))
+    assert len(backend) == len(notes(page)) and len(backend) >= 4, "后端未同步批注数据"
+
+    # Phase 7 · 重载恢复：刷新页面 → loadNotes 拉回批注 → 画布重建图元
+    page.reload()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1200)
+    ok = wait_for(page, f"() => window.__dslwNotes.getNotes().length === {len(backend)}")
+    print("7. restored count:", len(notes(page)))
+    assert ok, "重载后批注未恢复"
+    assert page.evaluate("() => document.querySelectorAll('#annotations .note').length") == len(backend), "重载后 SVG 图元缺失"
+    page.screenshot(path="c_stage_restored.png", full_page=False)
+
+    # Phase 8 · 恢复现场：清空批注 → 后端为空（保持 fixture 干净）
+    page.evaluate("() => window.__dslwNotes.clearAll()")
+    time.sleep(1.2)
+    backend = api_get_notes()
+    print("8. cleaned backend count:", len(backend))
+    assert len(backend) == 0, "清理后后端仍有批注残留"
+    page.screenshot(path="c_stage_cleaned.png", full_page=False)
+
+    print("CONSOLE ERRORS:", errors if errors else "none")
+    browser.close()
+    print("VERIFY_C PASS")

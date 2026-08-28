@@ -1463,4 +1463,95 @@ button { font-family: inherit; }
 }
 .dslw-ref-rename-phead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 
+/* ============================================================
+   阶段 C · 批注层（Annotation Overlay）
+   覆盖层挂在 world 内（z 轴最高、默认 pointer-events:none），
+   批注模式开启才接管指针；左上角迷你悬浮工具栏承载六件套工具。
+   ============================================================ */
+.dslw-annotations {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 30; overflow: visible;
+}
+.dslw-annotations.active { pointer-events: auto; cursor: crosshair; }
+.dslw-annotations.active[data-tool="select"] { cursor: default; }
+.dslw-annotations.active[data-tool="hand"] { cursor: grab; }
+.dslw-annotations.active.is-panning { cursor: grabbing; }
+.dslw-canvas.is-annotating .dslw-canvas-world { cursor: crosshair; }
+
+.note-highlight { opacity: 0.42; mix-blend-mode: multiply; }
+.note-arrow { opacity: 0.92; }
+.note.is-sel .note-highlight,
+.note.is-sel .note-arrow { opacity: 1; filter: drop-shadow(0 0 3px var(--dslw-brand)); }
+.note-hit { cursor: move; }
+
+.note-fo { overflow: visible; }
+.note-fo > div { width: 100%; height: 100%; box-sizing: border-box; pointer-events: none; user-select: none; }
+.note-sticky {
+  background: #fde68a; border: 1px solid rgba(0, 0, 0, 0.12); border-radius: 4px;
+  padding: 8px 10px; font-size: 13px; line-height: 1.5; color: #4a3b00;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1); white-space: pre-wrap; word-break: break-word;
+  transition: box-shadow 0.15s;
+}
+.note.is-sel .note-sticky { box-shadow: 0 0 0 2px var(--dslw-brand), 0 2px 6px rgba(0, 0, 0, 0.12); }
+.note-text {
+  font-size: 14px; line-height: 1.45; font-weight: 600; white-space: pre-wrap; word-break: break-word;
+  color: #1e293b; background: rgba(255, 255, 255, 0.85);
+  border-left: 4px solid #3b82f6; border-radius: 6px; padding: 6px 10px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+.note.is-sel .note-text { outline: 1.5px dashed var(--dslw-brand); outline-offset: 3px; }
+
+#note-draft { pointer-events: none; }
+
+/* 左上角迷你悬浮工具栏 */
+.dslw-note-toolbar {
+  position: absolute; top: 44px; left: 16px; z-index: 40;
+  display: flex; flex-direction: column; gap: 6px; align-items: stretch;
+  background: #fff; border: 1px solid var(--dslw-border); border-radius: 10px;
+  box-shadow: var(--dslw-shadow); padding: 6px;
+}
+.dslw-note-tools { display: flex; flex-direction: column; gap: 2px; }
+.dslw-note-tool {
+  width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+  border: none; background: transparent; border-radius: 6px; color: var(--dslw-foreground); cursor: pointer;
+}
+.dslw-note-tool:hover { background: var(--dslw-muted); }
+.dslw-note-tool.active { background: var(--dslw-brand); color: #fff; }
+.dslw-note-tool svg { width: 15px; height: 15px; }
+.dslw-note-exit { color: var(--dslw-danger, #dc2626); }
+.dslw-note-exit:hover { background: rgba(220, 38, 38, 0.1); }
+
+.dslw-note-swatches {
+  display: flex; gap: 5px; padding: 4px 4px 2px; border-top: 1px solid var(--dslw-border);
+}
+.dslw-note-swatch {
+  width: 15px; height: 15px; border-radius: 50%; border: 2px solid #fff; cursor: pointer;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.15); transition: transform 0.12s;
+}
+.dslw-note-swatch:hover { transform: scale(1.15); }
+.dslw-note-swatch.active { box-shadow: 0 0 0 2px var(--dslw-brand); }
+
+.dslw-note-ctx {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  border-top: 1px solid var(--dslw-border); padding-top: 5px;
+}
+.dslw-note-ctx-btn {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dslw-foreground);
+  background: var(--dslw-muted); border: 1px solid var(--dslw-border); border-radius: 6px;
+  padding: 3px 7px; cursor: pointer;
+}
+.dslw-note-ctx-btn:hover { background: var(--dslw-border); }
+.dslw-note-ctx-btn svg { width: 12px; height: 12px; }
+.dslw-note-count { font-size: 11px; color: var(--dslw-muted-foreground); margin-left: 2px; }
+
+.dslw-note-editor {
+  position: absolute; z-index: 45; resize: none; outline: none;
+  background: rgba(255, 255, 255, 0.97); border: 2px solid var(--dslw-brand); border-radius: 6px;
+  padding: 8px 10px; font-family: var(--dslw-font-ui, system-ui); line-height: 1.45; color: var(--dslw-foreground);
+  box-shadow: var(--dslw-shadow); white-space: pre-wrap; word-break: break-word;
+}
+.dslw-canvas-ctrl.dslw-note-toggle.is-on {
+  background: var(--dslw-brand); color: #fff; border-color: var(--dslw-brand);
+}
+
 

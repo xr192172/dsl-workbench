@@ -25,6 +25,7 @@ import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
 import { buildContract, applyProbeObservation } from './contract';
 import type { ContractEntry, ContractEvent } from './contract';
+import { initAnnotations, loadNotes } from './annotations';
 import { validateDSL } from './validation';
 import type { DSLValidation } from './validation';
 
@@ -2208,6 +2209,19 @@ async function init() {
     toast('未连接 design-canvas API，已用本地快照', 'info');
     (window as any).__dslwLive = { connected: false };
   }
+  // 阶段 C · 批注层：挂载 SVG 覆盖层（world 内 z 轴最高、默认 pointer-events:none），
+  // 真实后端则加载该 feature 的 canvas_notes；离线仅内存
+  initAnnotations({
+    state,
+    viewport,
+    world,
+    canvas: canvasEl,
+    nodesLayer,
+    feature: () => currentFeature,
+    applyTransform,
+    toast,
+  });
+  void loadNotes(currentFeature);
   // 基线版本：当前 DSL 快照，作为版本历史的第一条
   state.versions.push({
     name: 'v1', time: fmtTime(Date.now()), ts: Date.now(), source: 'baseline',
