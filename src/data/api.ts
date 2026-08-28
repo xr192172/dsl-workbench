@@ -94,7 +94,7 @@ export interface CodeChangeDiff {
 
 export interface CodeChange {
   id: string;
-  kind: 'rename_file' | 'edit_code';
+  kind: 'rename_file' | 'edit_code' | 'dsl_rename';
   project_dir: string;
   label: string;
   summary: string[];
@@ -112,6 +112,27 @@ export async function listChanges(project_dir: string): Promise<CodeChange[]> {
     '/api/code/workbench?project_dir=' + encodeURIComponent(project_dir),
   );
   return data.changes || [];
+}
+
+/** POST /api/code/propose：提交变更提案（干跑预览，落为 pending） */
+export async function proposeChange(input: {
+  kind: 'dsl_rename';
+  project_dir: string;
+  op: { feature: string; oldName: string; newName: string; producer?: string };
+  submitter?: string;
+}): Promise<{ success: boolean; change?: CodeChange; error?: string }> {
+  const res = await fetch(API_BASE + '/api/code/propose', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
+    return { success: false, error: msg || `design-canvas propose ${res.status} ${res.statusText}` };
+  }
+  const d = await res.json() as { success: boolean; change?: CodeChange };
+  return { success: !!d.success, change: d.change };
 }
 
 async function decide(action: 'approve' | 'reject', project_dir: string, id: string) {

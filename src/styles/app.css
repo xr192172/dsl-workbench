@@ -1431,4 +1431,36 @@ button { font-family: inherit; }
 .dslw-ref-exit:hover { border-color: var(--dslw-destructive); color: var(--dslw-destructive); }
 .dslw-ref-exit svg { width: 13px; height: 13px; }
 
+/* 阶段 B · P3 数据名重命名（引用图谱面板内嵌入口） */
+.dslw-ref-rename {
+  margin-top: 14px; padding: 12px; border: 1px dashed var(--dslw-border);
+  border-radius: 10px; background: rgba(37, 99, 235, 0.03);
+}
+.dslw-ref-rename-t {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; color: var(--dslw-foreground); margin-bottom: 8px;
+}
+.dslw-ref-rename-t svg { width: 13px; height: 13px; color: var(--dslw-brand); }
+.dslw-ref-rename-hint { font-size: 10.5px; font-weight: 500; color: var(--dslw-muted-foreground); }
+.dslw-ref-rename-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dslw-ref-rename-row svg { width: 13px; height: 13px; color: var(--dslw-muted-foreground); flex-shrink: 0; }
+.dslw-ref-rename-old {
+  max-width: 45%; padding: 6px 10px; border-radius: 8px;
+  background: var(--dslw-muted); color: var(--dslw-muted-foreground);
+  font-size: 12px; font-family: var(--dslw-font-mono); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dslw-ref-rename-input {
+  flex: 1 1 auto; min-width: 0; padding: 6px 10px;
+  border: 1px solid var(--dslw-border); border-radius: 8px;
+  font-size: 12px; font-family: var(--dslw-font-mono); color: var(--dslw-foreground);
+  background: #fff; outline: none; transition: border-color 0.15s, box-shadow 0.15s;
+}
+.dslw-ref-rename-input:focus { border-color: var(--dslw-brand); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15); }
+.dslw-ref-rename-proposal {
+  margin-top: 10px; padding: 10px; border: 1px solid var(--dslw-border);
+  border-radius: 10px; background: #fff;
+}
+.dslw-ref-rename-phead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+
 

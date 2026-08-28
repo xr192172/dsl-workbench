@@ -12,7 +12,7 @@ import type {
 } from './ir/types';
 import { sources } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, listChanges, approveChange, rejectChange, traceExec } from './data/api';
+import { resolveLiveSource, listChanges, approveChange, rejectChange, proposeChange, traceExec } from './data/api';
 import type { TraceStep } from './data/api';
 import type { CodeChange } from './data/api';
 import { buildRegistry, inSources } from './registry';
@@ -1459,8 +1459,8 @@ function diffHtml(c: CodeChange): string {
   const d = c.diffs?.[0];
   if (!d) return `<div class="dslw-diff pre"><div class="dslw-diff-pre">${esc(c.preview || '…')}</div></div>`;
   const pathLine = d.path ? `<div class="dslw-diff-head">${esc(d.path || d.op || 'diff')}</div>` : '';
-  const before = String(d.before ?? '');
-  const after = String(d.after ?? '');
+  const before = Array.isArray(d.before) ? d.before.join('\n') : String(d.before ?? '');
+  const after = Array.isArray(d.after) ? d.after.join('\n') : String(d.after ?? '');
   return `<div class="dslw-diff">${pathLine}<div class="dslw-diff-body">
     ${before.trim() !== '' ? `<div class="dslw-diff-label">- 之前</div><pre class="dslw-diff-pre rem">${esc(before)}</pre>` : ''}
     ${after.trim() !== '' ? `<div class="dslw-diff-label">+ 之后</div><pre class="dslw-diff-pre add">${esc(after)}</pre>` : ''}
@@ -1722,6 +1722,16 @@ function renderRefPanel(d: DataName) {
       <div class="dslw-ref-sec-t">引用位置 <span class="dslw-ref-count">${d.consumers.length}</span></div>
       <div class="dslw-ref-list">${useHtml}</div>
       <div class="dslw-ref-note"><i data-lucide="info"></i>点卡片定位节点；引用关系来自 DSL 的 flow 边（数据名匹配），改 DSL 即实时更新</div>
+      <div class="dslw-ref-rename">
+        <div class="dslw-ref-rename-t"><i data-lucide="edit-3"></i>重命名数据名 <span class="dslw-ref-rename-hint">全图谱同步 + 审批回写</span></div>
+        <div class="dslw-ref-rename-row">
+          <span class="dslw-ref-rename-old" title="旧数据名">${esc(d.name)}</span>
+          <i data-lucide="arrow-right"></i>
+          <input id="ref-rename-input" class="dslw-ref-rename-input" placeholder="新数据名" value="${esc(d.name)}" spellcheck="false">
+        </div>
+        <button class="dslw-apv-btn primary" id="ref-rename-submit"><i data-lucide="git-commit"></i>提交重命名审批</button>
+        <div id="ref-rename-result"></div>
+      </div>
     </div>
     <div class="dslw-ref-foot">
       <button class="dslw-ref-exit" id="ref-exit"><i data-lucide="x"></i>退出引用图谱</button>
@@ -1736,7 +1746,87 @@ function renderRefPanel(d: DataName) {
       focusOn(id);
     }));
   $('#ref-exit')!.addEventListener('click', clearRefGraph);
+  $('#ref-rename-submit')!.addEventListener('click', () => onRefRenameSubmit(d));
   panel.classList.add('is-open');
+}
+
+/* ================= 阶段 B · P3 数据名重命名（全图谱同步 + 审批流回写） =================
+   引用图谱面板内嵌重命名入口：填新名 → propose（干跑算影响面）→ 预览 diff →
+   通过审批（approve 真改 DSL + 广播）或 驳回。 */
+async function onRefRenameSubmit(d: DataName) {
+  const input = $('#ref-rename-input') as HTMLInputElement | null;
+  const result = $('#ref-rename-result');
+  if (!input || !result) return;
+  const newName = input.value.trim();
+  if (!newName) { result.innerHTML = `<div class="dslw-unresolved">请输入新数据名</div>`; return; }
+  if (newName === d.name) { result.innerHTML = `<div class="dslw-unresolved">新名与旧名相同，无需重命名</div>`; return; }
+  if (!currentProjectDir || !currentFeature) {
+    result.innerHTML = `<div class="dslw-unresolved">未绑定真实后端（缺 project_dir / feature），无法提交审批</div>`;
+    return;
+  }
+  result.innerHTML = `<div class="dslw-empty"><span class="spinner"></span> 正在计算影响面…</div>`;
+  try {
+    const r = await proposeChange({
+      kind: 'dsl_rename',
+      project_dir: currentProjectDir,
+      op: { feature: currentFeature, oldName: d.name, newName, producer: d.producer.id },
+    });
+    if (!r.success || !r.change) { result.innerHTML = `<div class="dslw-unresolved">提交失败：${esc(r.error || '未知')}</div>`; return; }
+    const c = r.change;
+    const summ = (c.summary || []).map((s) => `<span class="dslw-chip">${esc(s)}</span>`).join('');
+    result.innerHTML = `
+      <div class="dslw-ref-rename-proposal">
+        <div class="dslw-ref-rename-phead"><span class="dslw-badge dslw-badge-info">干跑影响面</span><span class="dslw-approve-label">${esc(c.label)}</span></div>
+        ${summ ? `<div class="dslw-approve-summary">${summ}</div>` : ''}
+        ${diffHtml(c)}
+        <div class="dslw-approve-actions">
+          <button class="dslw-apv-btn primary" data-rename-approve="${esc(c.id)}"><i data-lucide="check"></i>通过审批 · 回写 DSL</button>
+          <button class="dslw-apv-btn danger" data-rename-reject="${esc(c.id)}"><i data-lucide="x"></i>驳回</button>
+        </div>
+      </div>`;
+    icons();
+    result.querySelector<HTMLElement>('[data-rename-approve]')!.addEventListener('click', () => onRefRenameDecide(c.id, 'approve'));
+    result.querySelector<HTMLElement>('[data-rename-reject]')!.addEventListener('click', () => onRefRenameDecide(c.id, 'reject'));
+  } catch (e) {
+    result.innerHTML = `<div class="dslw-unresolved">design-canvas API 异常：${esc((e as Error).message)}</div>`;
+  }
+}
+async function onRefRenameDecide(id: string, action: 'approve' | 'reject') {
+  if (!currentProjectDir) return;
+  const result = $('#ref-rename-result');
+  try {
+    if (action === 'approve') {
+      const r = await approveChange(currentProjectDir, id);
+      if (r.success) {
+        toast(`已重命名：${r.result || '回写完成'}`, 'check');
+        if (result) result.innerHTML = `<div class="dslw-unresolved">${esc(r.result || '已回写 DSL')}</div>`;
+        await reloadLiveAfterRename();
+      } else {
+        toast(`审批失败：${r.error || '未知'}`, 'alert');
+        if (result) result.innerHTML = `<div class="dslw-unresolved">审批失败：${esc(r.error || '未知')}</div>`;
+      }
+    } else {
+      const r = await rejectChange(currentProjectDir, id);
+      toast(`已驳回：${r.result || '丢弃完成'}`, 'x');
+      if (result) result.innerHTML = `<div class="dslw-unresolved">已驳回，未写盘</div>`;
+    }
+    refreshApprovals();
+  } catch (e) {
+    toast('design-canvas API 异常：' + (e as Error).message, 'alert');
+  }
+}
+/** 重命名通过后重新拉取后端最新 DSL，让画布 / 注册表 / 引用图谱同步到新数据名 */
+async function reloadLiveAfterRename() {
+  try {
+    const live = await resolveLiveSource();
+    if (!live) return;
+    currentProjectDir = live.projectDir;
+    currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
+    loadProject(live.source.project, true, live.source.rawDsl, true);
+    refreshRegistry(false);
+    if (state.refName) renderRefPanel(refData()!); // 图谱保持开启，面板刷新为新名
+    toast('已刷新画布到重命名后的 DSL', 'refresh-cw');
+  } catch { /* 刷新失败保持现状，不打断审批流程 */ }
 }
 
 /* ================= 来源接线编辑器（V2 · 语义层改来源） ================= */
