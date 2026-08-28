@@ -1472,7 +1472,13 @@ button { font-family: inherit; }
   position: absolute; top: 0; left: 0; width: 100%; height: 100%;
   pointer-events: none; z-index: 30; overflow: visible;
 }
-.dslw-annotations.active { pointer-events: auto; cursor: crosshair; }
+/* 批注模式：仅「画图工具」让 SVG 整面接管指针（可在节点上直接画）；
+   选择/抓手 时 SVG 透传空白区 → 节点照常拖动/平移，锚定批注随节点移动。
+   批注图元自身（.note）始终可点选/悬停。 */
+.dslw-annotations.active:not([data-tool="select"]):not([data-tool="hand"]) { pointer-events: auto; cursor: crosshair; }
+.dslw-annotations.active .note { pointer-events: auto; }
+/* 节点拖动中：批注图元临时透传，避免鼠标划过节点上的批注导致拖动中断 */
+.dslw-canvas-world.canvas-dragging .note { pointer-events: none; }
 .dslw-annotations.active[data-tool="select"] { cursor: default; }
 .dslw-annotations.active[data-tool="hand"] { cursor: grab; }
 .dslw-annotations.active.is-panning { cursor: grabbing; }
@@ -1525,6 +1531,7 @@ button { font-family: inherit; }
 .dslw-note-toolbar {
   position: absolute; top: 44px; left: 16px; z-index: 40;
   display: flex; flex-direction: column; gap: 6px; align-items: stretch;
+  max-width: 220px; /* 选中锚定批注时 ctx 文字较长，收紧宽度避免盖住画布/节点 */
   background: #fff; border: 1px solid var(--dslw-border); border-radius: 10px;
   box-shadow: var(--dslw-shadow); padding: 6px;
 }

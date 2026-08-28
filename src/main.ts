@@ -25,7 +25,7 @@ import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
 import { buildContract, applyProbeObservation } from './contract';
 import type { ContractEntry, ContractEvent } from './contract';
-import { initAnnotations, loadNotes } from './annotations';
+import { initAnnotations, loadNotes, reflowAnchored } from './annotations';
 import { validateDSL } from './validation';
 import type { DSLValidation } from './validation';
 
@@ -1581,6 +1581,8 @@ function renderAll() {
   if (state.selectedId) renderPanel();
   else panel.classList.contains('is-open') && renderPanel();
   refreshRegistry(false);
+  // 阶段 C：布局重排/视图切换后，锚定节点的批注跟随节点新坐标
+  reflowAnchored();
 }
 
 /* ================= 阶段 B · P0 浏览器实时校验横幅 =================
@@ -2068,7 +2070,7 @@ nodesLayer.addEventListener('pointerdown', (e) => {
     offY: (e.clientY - viewport.getBoundingClientRect().top - state.panY) / state.zoom - state.pos.get(id)!.y,
     moved: false,
   };
-  try { nodeEl.setPointerCapture(e.pointerId); } catch { /* selectNode 已重建 DOM，指针移除后捕获无意义 */ }
+  try { nodesLayer.setPointerCapture(e.pointerId); } catch { /* 捕获挂到节点层：selectNode 只重建节点 DOM，层本身不重建，拖动全程事件路由不丢 */ }
 });
 nodesLayer.addEventListener('pointermove', (e) => {
   const d = state.dragging;
@@ -2092,6 +2094,7 @@ nodesLayer.addEventListener('pointermove', (e) => {
   nodeEl.classList.add('is-dragging');
   renderConnections();
   renderMinimap();
+  reflowAnchored(); // 阶段 C：锚定此节点的批注跟随拖动
 });
 function endDrag() {
   const d = state.dragging;
@@ -2101,6 +2104,7 @@ function endDrag() {
     nodesLayer.querySelectorAll('.dslw-node').forEach((n) => n.classList.remove('is-dragging'));
     renderMinimap();
     renderConnections();
+    reflowAnchored();
   }
   state.dragging = null;
 }
@@ -2218,6 +2222,21 @@ async function init() {
     canvas: canvasEl,
     nodesLayer,
     feature: () => currentFeature,
+    nodePos: (id) => {
+      const p = state.pos.get(id);
+      if (p) return { x: p.x, y: p.y };
+      const n = currentView().nodes.find((x) => x.id === id);
+      return n ? { x: n.x, y: n.y } : undefined;
+    },
+    hitNode: (wx, wy) => {
+      for (const n of currentView().nodes) {
+        const w = Math.min(n.w || 240, 240);
+        const h = state.heights.get(n.id) ?? n.h ?? 80;
+        if (wx >= n.x && wx <= n.x + w && wy >= n.y && wy <= n.y + h) return n.id;
+      }
+      return undefined;
+    },
+    nodeLabel: (id) => currentView().nodes.find((x) => x.id === id)?.label ?? '',
     applyTransform,
     toast,
   });

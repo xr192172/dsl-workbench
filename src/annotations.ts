@@ -17,6 +17,8 @@ export interface AnnotationNote {
   id: string;
   type: NoteType;
   groupId?: string;         // 批注套 ID：一次批注层会话（开启→关闭）内创建的图元共享一套，一套=一个批注
+  /** 节点锚定：批注随锚定节点移动/重排而跟随（ox/oy = 基准点相对节点左上角的偏移）。缺省=绝对坐标 */
+  anchor?: { nodeId: string; ox: number; oy: number };
   points?: number[][];        // highlight 自由笔迹 / arrow 首尾点 / oval [中心,边缘]
   x?: number; y?: number;     // sticky / text 锚点
   w?: number; h?: number;     // sticky / text 盒尺寸（世界 px）
@@ -37,6 +39,12 @@ export interface AnnoHost {
   nodesLayer: HTMLElement;
   /** 当前真实 feature 名（真实后端时非 null；离线为 null → 仅内存） */
   feature: () => string | null;
+  /** 查询节点左上角世界坐标（当前视图内；不在视图返回 undefined） */
+  nodePos?: (id: string) => { x: number; y: number } | undefined;
+  /** 命中检测：世界坐标落在哪个节点矩形内（返回 nodeId；空白返回 undefined） */
+  hitNode?: (wx: number, wy: number) => string | undefined;
+  /** 节点人类可读名（选中锚定批注时 ctx 展示） */
+  nodeLabel?: (id: string) => string;
   /** 平移时同步主画布 transform（复用 main.ts applyTransform） */
   applyTransform: () => void;
   toast?: (msg: string, icon?: string) => void;
@@ -358,6 +366,14 @@ function updateCtx() {
   if (!ctxEl) return;
   ctxEl.innerHTML = '';
   if (selectedId) {
+    const sel = notes.find((x) => x.id === selectedId);
+    if (sel?.anchor) {
+      const lbl = host.nodeLabel?.(sel.anchor.nodeId);
+      const tag = document.createElement('span');
+      tag.className = 'dslw-note-count dslw-note-anchored';
+      tag.innerHTML = `<i data-lucide="pin"></i> 已锚定节点${lbl ? `「${esc(lbl)}」` : ''}（随节点移动）`;
+      ctxEl.appendChild(tag);
+    }
     const del = document.createElement('button');
     del.className = 'dslw-note-ctx-btn';
     const gcnt = selectedGroup ? notes.filter((n) => n.groupId === selectedGroup).length : 1;
@@ -503,7 +519,60 @@ function clearSelection() {
   }
 }
 
+/* ---------------- 节点锚定：批注跟随节点（拖动 / 下钻重排） ----------------
+   有 anchor 的批注以「节点当前坐标 + 偏移」为准，reflow 时整体平移；
+   无 anchor 的历史/空白批注保持绝对坐标，不受影响。 */
+function noteBase(n: AnnotationNote): [number, number] {
+  if (n.points && n.points.length) return [n.points[0][0], n.points[0][1]];
+  return [n.x ?? 0, n.y ?? 0];
+}
+function translateNote(n: AnnotationNote, dx: number, dy: number) {
+  if (n.points) n.points = n.points.map((p) => [Math.round(p[0] + dx), Math.round(p[1] + dy)]);
+  if (n.x !== undefined) n.x = Math.round(n.x + dx);
+  if (n.y !== undefined) n.y = Math.round(n.y + dy);
+}
+function applyReflow() {
+  let changed = false;
+  for (const n of notes) {
+    if (!n.anchor || !host.nodePos) continue;
+    const p = host.nodePos(n.anchor.nodeId);
+    if (!p) continue; // 锚定节点不在当前视图 → 保持原位（合理降级）
+    const [bx, by] = noteBase(n);
+    const tx = p.x + n.anchor.ox;
+    const ty = p.y + n.anchor.oy;
+    const dx = tx - bx, dy = ty - by;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    translateNote(n, dx, dy);
+    changed = true;
+  }
+  if (changed) {
+    renderNotes();
+    updateCtx();
+    scheduleSave();
+  }
+}
+let reflowQueued = false;
+/** 节点移动/重排后调用：把锚定批注平移到「节点新坐标 + 偏移」（rAF 节流，拖动帧不重渲染风暴） */
+export function reflowAnchored(): void {
+  if (reflowQueued) return;
+  reflowQueued = true;
+  requestAnimationFrame(() => {
+    reflowQueued = false;
+    applyReflow();
+  });
+}
+
 /* ---------------- 指针交互 ---------------- */
+/** 创建批注时锚定检测：起点落在节点上 → 记该节点 + 相对偏移；空白 → 不锚定（绝对坐标） */
+function anchorAt(wx: number, wy: number): { nodeId: string; ox: number; oy: number } | undefined {
+  if (!host.hitNode || !host.nodePos) return undefined;
+  const nodeId = host.hitNode(wx, wy);
+  if (!nodeId) return undefined;
+  const p = host.nodePos(nodeId);
+  if (!p) return undefined;
+  return { nodeId, ox: Math.round(wx - p.x), oy: Math.round(wy - p.y) };
+}
+
 function onSvgPointerDown(e: PointerEvent) {
   if (!active) return;
   e.stopPropagation(); // 阻断主画布 viewport 的平移/选中，避免两套手势打架
@@ -543,6 +612,7 @@ function onSvgPointerDown(e: PointerEvent) {
     notes.push({
       id, type: tool, points: [wpt],
       groupId: currentGroupId ?? undefined,
+      anchor: anchorAt(wpt[0], wpt[1]),
       color, strokeWidth: sw,
       created: new Date().toISOString(),
     });
@@ -561,6 +631,7 @@ function onSvgPointerDown(e: PointerEvent) {
       x: Math.round(wpt[0]), y: Math.round(wpt[1]),
       w: 160, h: tool === 'sticky' ? 104 : 40,
       text: '', groupId: currentGroupId ?? undefined,
+      anchor: anchorAt(wpt[0], wpt[1]),
       color, created: new Date().toISOString(),
     });
     selectedId = id;
@@ -836,5 +907,6 @@ export function initAnnotations(h: AnnoHost): void {
     currentTool: () => tool,
     groupCount: () => new Set(notes.map((n) => n.groupId || n.id)).size,
     setColor: (c: string) => { color = c; updateSwatches(); },
+    reflowAnchored,
   };
 }

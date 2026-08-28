@@ -190,6 +190,46 @@ with sync_playwright() as p:
     assert len(r_gids) == 1 and None not in r_gids, "重载后套归属丢失"
     page.screenshot(path="c_stage_restored.png", full_page=False)
 
+    # Phase 8.5 · 节点锚定跟随：在节点上放便签 → 选择工具拖节点 → 断言锚定偏移保持
+    page.click("#note-toggle")
+    page.wait_for_timeout(200)
+    page.click('.dslw-note-tool[data-tool="sticky"]')
+    page.wait_for_timeout(150)
+    node_el = page.locator(".dslw-node").first
+    nbb = node_el.bounding_box()
+    node_id = page.evaluate("() => document.querySelector('.dslw-node').dataset.id")
+    page.mouse.click(nbb["x"] + nbb["width"] * 0.6, nbb["y"] + nbb["height"] * 0.4)
+    page.wait_for_timeout(200)
+    ed = page.locator("textarea.dslw-note-editor")
+    if ed.count():
+        ed.fill("锚定跟随")
+        ed.press("Tab")
+    page.wait_for_timeout(300)
+    anch = [x for x in notes(page) if x["type"] == "sticky" and x.get("text") == "锚定跟随"]
+    print("8.5 anchored sticky anchor:", anch[0].get("anchor") if anch else None)
+    assert anch and anch[0].get("anchor"), "节点上放便签未锚定（缺 anchor）"
+    a = anch[0]["anchor"]
+    # 选择工具（SVG 透传空白区）→ 从节点左上角空白处拖节点
+    page.click('.dslw-note-tool[data-tool="select"]')
+    page.wait_for_timeout(150)
+    pos0 = page.evaluate(f"() => {{ const st=window.__dslwContract.state; const p=st.pos.get('{node_id}'); return {{x:p.x,y:p.y}}; }}")
+    nbb2 = page.locator(".dslw-node").first.bounding_box()
+    page.mouse.move(nbb2["x"] + 12, nbb2["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(nbb2["x"] + 162, nbb2["y"] + 92, steps=8)
+    page.wait_for_timeout(150)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    pos1 = page.evaluate(f"() => {{ const st=window.__dslwContract.state; const p=st.pos.get('{node_id}'); return {{x:p.x,y:p.y}}; }}")
+    assert (pos1["x"] - pos0["x"]) > 100, "选择模式下节点拖不动（SVG 未透传）"
+    anch2 = [x for x in notes(page) if x["type"] == "sticky" and x.get("text") == "锚定跟随"][0]
+    off = (anch2["x"] - pos1["x"], anch2["y"] - pos1["y"])
+    print("8.5 after drag: node", (pos1["x"], pos1["y"]), "sticky", (anch2["x"], anch2["y"]), "offset", off)
+    assert abs(off[0] - a["ox"]) <= 2 and abs(off[1] - a["oy"]) <= 2, "锚定批注未跟随节点移动"
+    print("8.5 PASS: 锚定批注精确跟随节点")
+    page.click("#note-toggle")  # 退出批注层
+    page.wait_for_timeout(200)
+
     # Phase 9 · 恢复现场：清空批注 → 后端为空（保持 fixture 干净）
     page.evaluate("() => window.__dslwNotes.clearAll()")
     time.sleep(1.2)
