@@ -15,6 +15,9 @@ export interface Probe {
   addedBy: 'user' | 'llm';
   runs: number;          // 已观测运行次数
   oneShot?: boolean;     // 用完即拔：跑一次自动消失
+  // 真回放宿主链第一步函数的参数名（供面板按名提示填写多参/清空无参时的输入）
+  entryParams?: string[];
+  inputDirty?: boolean;  // 用户是否真的填过入参（未被认作脏输入的空壳 JSON 仍视为未填）
   // 最近一次运行观测：该卡入/出数据名流量
   observed?: { input: string[]; output: string[] };
   // 最近一次观测到的真实运行事件（来自节点 runtime.trace，非模拟）

@@ -1,6 +1,5 @@
 {
   "name": "dsl-workbench",
-  "private": true,
   "version": "1.0.0",
   "type": "module",
   "description": "DSL 可视化协作工作台 — 基于设计稿实现的完整可运行前端",

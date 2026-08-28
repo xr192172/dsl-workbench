@@ -11,6 +11,9 @@ import type {
   IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
 } from './ir/types';
 import { sources } from './data/sources';
+import { resolveLiveSource, listChanges, approveChange, rejectChange, traceExec } from './data/api';
+import type { TraceStep } from './data/api';
+import type { CodeChange } from './data/api';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
 import {
@@ -20,7 +23,7 @@ import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './view
 import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
 import { buildContract, applyProbeObservation } from './contract';
-import type { ContractEntry } from './contract';
+import type { ContractEntry, ContractEvent } from './contract';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -46,6 +49,7 @@ const state = {
   panY: 0,
   selectedId: '',
   viewMode: 'global' as 'global' | 'detail',
+  layoutTemplate: 'grid' as 'radial' | 'flow' | 'grid',
   tab: 'issues' as PanelTab,
   feedback: '修改' as FeedbackAction,
   safeMode: true,
@@ -79,8 +83,19 @@ const state = {
     | { type: 'pan'; startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean },
 };
 
-type PanelTab = 'params' | 'issues' | 'code' | 'io';
+type PanelTab = 'params' | 'issues' | 'code' | 'io' | 'approve';
 type FeedbackAction = '保留' | '修改' | '删除' | '新增';
+
+/** 当前真实 feature 的代码根目录（src_root），代码审批按 project_dir 定位；离线快照为 null */
+let currentProjectDir: string | null = null;
+/** 当前真实 feature 名（live 数据源时才有；离线快照为 null）——探针真回放 trace-exec 的服务端定位参数 */
+let currentFeature: string | null = null;
+/** 最近一次探针真实回放得到的执行轨迹（design-canvas trace-exec 的真实 steps），渲染到面板供验收 */
+// 上次真回放的执行轨迹（绑定节点，避免换卡后串台）；null = 无真实轨迹（纯模拟/未运行）
+let lastTrace: { nodeId: string; steps: TraceStep[] } | null = null;
+
+/** 已做过「分层流布局」的视图 id：只在首次进入时排一次版，拖拽后不再重排 */
+const layoutDone = new Set<string>();
 
 const viewport = $('#canvas-viewport')!;
 const world = $('#canvas-world') as HTMLElement;
@@ -406,8 +421,133 @@ function seedAutoProbes() {
   });
   walk(state.project.root);
 }
-// 运行一次"观测"：读取该卡的真实 runtime 数据名 + 沿真实轨迹推进汇报本次事件
-function runProbe(probeId: string) {
+// 运行一次"观测"。live 模式优先走 design-canvas trace-exec 真回放（真实执行宿主函数链）；
+// 后端不可达 / 宿主无 detail 链时透传后端真实原因，并降级为本地模拟(面板会标注来源)，绝不伪造。
+async function runProbe(probeId: string) {
+  const probe = state.probes.find((p) => p.id === probeId);
+  if (!probe) return;
+  if (currentFeature) {
+    try {
+      await runProbeReal(probe);
+      return;
+    } catch (e) {
+      const why = (e as Error).message || String(e);
+      toast(`真实回放未走通：${why}（已降级本地模拟）`, 'info');
+      pushLog('probe-run', `真实回放未走通：${why}；已降级为本地模拟（面板轨迹标注「模拟」）`);
+      lastTrace = null;
+      if (state.selectedId === probe.nodeId) renderPanel();
+    }
+  }
+  runProbeMock(probe.id);
+}
+
+/** compact 值 → 面板可读文本 */
+function valueLabel(v: unknown): string {
+  if (v === undefined) return '';
+  if (v === null) return 'null';
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  return s.length > 40 ? s.slice(0, 37) + '…' : s;
+}
+
+/** 探针入参框占位/提示：按宿主链第一步真实参数名动态提示，支持多参；无数可填时明示"无参" */
+function probeInputHint(p?: Probe): { placeholder: string; note: string } {
+  const ps = p?.entryParams || [];
+  if (!ps.length) return { placeholder: 'JSON 入参（可选）→ 运行观测', note: '' };
+  let json = '';
+  if (ps.length === 1) json = `可直接填值，或 {"${ps[0]}":…}`;
+  else json = `如 {${ps.map((n) => `"${n}":…`).join(',')}}`;
+  return { placeholder: `该函数入参【${ps.join('、')}】${json}`, note: `需 ${ps.length} 个参数：${ps.join('、')}` };
+}
+/** 探针入参框 HTML：placeholder 按真实参数名动态提示（多参/无参），不再硬编码 {"text":"hello"}；填过的旧值不残留 */
+function runProbeHtml(p: Probe): string {
+  const hint = probeInputHint(p);
+  return `<div class="dslw-probe-run-row"><input id="probe-run-input" class="dslw-probe-input" placeholder='${esc(hint.placeholder)}' spellcheck="false"/><span class="dslw-flowcard-via">design-canvas 真回放</span></div>`
+    + (hint.note ? `<div class="dslw-probe-param-hint">${esc(hint.note)}</div>` : '')
+    + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">入：${p.observed?.input.join('、') || '—'}</span></div>`
+    + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">出：${p.observed?.output.join('、') || '—'}</span></div>`;
+}
+
+/** 把 trace-exec 一步 → 运行时契约事件（error 标 unexpected=疑似 bug；unsupported=未支持但不报 bug） */
+function stepEvent(s: TraceStep): ContractEvent {
+  return s.status === 'error'
+    ? { outcome: 'error', label: s.func_name, errorCode: 'RUNTIME', severity: 'unexpected' }
+    : { outcome: 'ok', label: s.func_name };
+}
+/** 全视图节点 label 表（跨所有子视图） */
+function labelMap(): Map<string, string> {
+  const m = new Map<string, string>();
+  const walk = (v: IRView) => v.nodes.forEach((n) => { m.set(n.id, n.label); if (n.children) walk(n.children); });
+  state.stack.forEach(walk);
+  return m;
+}
+
+/** 真回放：调 /api/trace-exec，拿宿主 detail 链的真实执行轨迹，逐步骤回写契约 + 渲染到面板 */
+async function runProbeReal(probe: Probe) {
+  const inputEl = $('#probe-run-input') as HTMLInputElement | null;
+  const inputRaw = inputEl?.value?.trim() || '';
+  let inputValue: unknown;
+  if (inputRaw) { try { inputValue = JSON.parse(inputRaw); } catch { inputValue = inputRaw; } }
+  // 已知该函数需入参却空着没填：给按名引导，不静默跑出吓人的运行时错误
+  const knownParams = probe.entryParams || [];
+  if (!inputRaw && knownParams.length > 0) {
+    toast(`该函数需要 ${knownParams.length} 个入参：${knownParams.join('、')}，请在入参框填 JSON（无参函数可直接运行）`, 'info');
+    return;
+  }
+
+  const { steps, entryParams } = await traceExec(currentFeature!, probe.nodeId, inputValue);
+  if (!steps.length) throw new Error('trace-exec 返回空轨迹');
+  if (entryParams.length) probe.entryParams = entryParams; // 回填真实参数名，面板据此渲染多参/无参提示
+  lastTrace = { nodeId: probe.nodeId, steps };
+
+  probe.runs += 1;
+  const primary = steps.find((s) => s.node_id === probe.nodeId) || steps[0];
+  const inL = valueLabel(primary?.in_value), outL = valueLabel(primary?.out_value);
+  probe.observed = { input: inL ? [inL] : [], output: outL ? [outL] : [] };
+  probe.lastEvent = stepEvent(primary!);
+
+  // 逐步骤回写运行时契约（单向投影，只报告不造假；error 步骤标 unexpected）
+  const labels = labelMap();
+  for (const s of steps) {
+    const ev = stepEvent(s);
+    const i = valueLabel(s.in_value), o = valueLabel(s.out_value);
+    applyProbeObservation(state.contract, {
+      nodeId: s.node_id, nodeLabel: labels.get(s.node_id) || s.func_name, addedBy: 'llm',
+    } as Probe, i ? [i] : [], o ? [o] : [], ev);
+  }
+  const okN = steps.filter((s) => s.status === 'ok').length;
+  const errN = steps.filter((s) => s.status === 'error').length;
+  const unsN = steps.length - okN - errN;
+  pushLog('probe-run', `探针真回放 · ${probe.nodeLabel}：${steps.length} 步真实执行（✓${okN} ${errN ? `✗${errN} ` : ''}${unsN ? `△${unsN}` : ''}）`);
+  renderNodes();
+  if (state.selectedId === probe.nodeId) renderPanel();
+  renderSubviewInto();
+  updateSideBadges();
+  playProbeFx(probe.nodeId, probe.observed?.input || [], probe.observed?.output || []);
+  toast(`真实回放 #${probe.runs} · ${probe.nodeLabel}：✓${okN}/${errN ? `✗${errN} ` : ''}${unsN}unsupported（design-canvas trace-exec）`, 'activity');
+}
+
+/** 渲染某节点上次真回放的执行轨迹（每步 func 名 + 状态/入出值/异常原因，来源标 design-canvas）；
+ *  该节点无真实轨迹（未运行/失败降级模拟）时返回空串，绝不把模拟假扮成真实。 */
+function renderProbeTrace(nodeId: string): string {
+  if (!lastTrace || lastTrace.nodeId !== nodeId) return '';
+  const items = lastTrace.steps.map((s) => {
+    const icon = s.status === 'ok' ? '✓' : s.status === 'error' ? '✗' : '△';
+    const color = s.status === 'ok' ? '#16a34a' : s.status === 'error' ? '#dc2626' : '#b45309';
+    return `<div class="dslw-probe-trace-step">
+      <div class="dslw-probe-trace-arrow"><b style="color:${color}">${icon}</b> ${esc(s.func_name)}</div>
+      ${s.in_value !== undefined && s.in_value !== null && s.in_value !== '' ? `<div class="dslw-probe-trace-val">入 ${esc(valueLabel(s.in_value))}</div>` : ''}
+      ${s.out_value !== undefined && s.out_value !== null && s.out_value !== '' ? `<div class="dslw-probe-trace-val">出 ${esc(valueLabel(s.out_value))}</div>` : ''}
+      ${s.note ? `<div class="dslw-probe-trace-note">${esc(s.note)}</div>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="dslw-probe-trace">
+    <div class="dslw-probe-trace-head"><i data-lucide="refresh-cw"></i>真实执行轨迹 · design-canvas 回放</div>
+    ${items}
+  </div>`;
+}
+
+// 本地模拟观测（datasource 离线 / 后端无法真回放时的降级）：读取该卡的真实 runtime 数据名 + 沿真实轨迹推进汇报本次事件
+function runProbeMock(probeId: string) {
   const probe = state.probes.find((p) => p.id === probeId);
   if (!probe) return;
   const n = findNodeById(probe.nodeId);
@@ -599,6 +739,202 @@ function avoidVerticalOverlap() {
   }
 }
 
+/* ================= 分层流自动布局 =================
+   按 flow 边的流向把节点排成「输入 → 工序 → 输出」的层级网格：
+   · 无入边的节点在第 0 列；其余节点放在最大前驱 +1 的列
+   · 同列节点在 Y 向垂直堆叠（居中），列间水平分隔，消除重叠与错排 */
+// 判断是否为作者手摆坐标：多数节点带坐标，且 x/y 横向纵向都明显展开（多列多行、面积大）。
+// 手摆的「分区传送带」/「分区横带」布局语义更强，不动它；只有坐标缺失/全叠原点的自动图才走网格。
+function authoredLayout(view: IRView): boolean {
+  const nodes = view.nodes;
+  const nonOrigin = nodes.filter((n) => n.x !== 0 || n.y !== 0);
+  if (nonOrigin.length < nodes.length * 0.8) return false;
+  const xs = nonOrigin.map((n) => n.x);
+  const ys = nonOrigin.map((n) => n.y);
+  const spanX = Math.max(...xs) - Math.min(...xs);
+  const spanY = Math.max(...ys) - Math.min(...ys);
+  const distinctX = new Set(xs.map((v) => Math.round(v))).size;
+  const distinctY = new Set(ys.map((v) => Math.round(v))).size;
+  return spanX >= 120 && spanY >= 80 && distinctX >= 2 && distinctY >= 2;
+}
+// 拓扑分层：按 flow 边把每个节点标成「第几层」——入度为 0 的源在第 0 层，
+// 其余节点 = 最大前驱层 + 1；孤立/环路节点归到最后一层。radial / grid / flow 共用。
+function computeLevels(view: IRView): Map<string, number> {
+  const nodes = view.nodes;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const indeg = new Map<string, number>();
+  const succ = new Map<string, string[]>();
+  nodes.forEach((n) => { indeg.set(n.id, 0); succ.set(n.id, []); });
+  view.edges.forEach((e) => {
+    if (byId.has(e.from) && byId.has(e.to) && e.kind !== 'contains') {
+      indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
+      succ.get(e.from)!.push(e.to);
+    }
+  });
+  const level = new Map<string, number>();
+  const queue: string[] = [];
+  nodes.forEach((n) => { if ((indeg.get(n.id) ?? 0) === 0) { level.set(n.id, 0); queue.push(n.id); } });
+  let head = 0;
+  while (head < queue.length) {
+    const id = queue[head++];
+    for (const t of succ.get(id)!) {
+      const nl = (level.get(id) ?? 0) + 1;
+      if (nl > (level.get(t) ?? 0)) level.set(t, nl);
+      indeg.set(t, (indeg.get(t) ?? 0) - 1);
+      if ((indeg.get(t) ?? 0) === 0) queue.push(t);
+    }
+  }
+  const maxLevelNow = level.size ? Math.max(...Array.from(level.values())) : -1;
+  nodes.forEach((n) => { if (!level.has(n.id)) level.set(n.id, maxLevelNow + 1); });
+  return level;
+}
+
+// 分层流布局：无入边在第 0 列，其余在最大前驱 +1 列；同列垂直堆叠，列间水平分隔。
+function layeredLayout(view: IRView) {
+  const nodes = view.nodes;
+  if (nodes.length < 2) return;
+  // 已具备作者手摆坐标（x/y 横向纵向都有明显展开，如「上下文传送带」的纵向分区横带）→ 尊重原样，
+  // 避免用纯拓扑网格覆盖掉精心编组；只有坐标缺失/全部叠在原点时才走自动分层网格。
+  if (authoredLayout(view)) return;
+  const level = computeLevels(view);
+  const cols = new Map<number, IRNode[]>();
+  nodes.forEach((n) => {
+    const l = level.get(n.id) ?? 0;
+    const arr = cols.get(l) || []; arr.push(n); cols.set(l, arr);
+  });
+  const spacingX = 300, gapY = 40, padX = 80, padY = 90;
+  let maxX = 0, maxY = 0;
+  Array.from(cols.keys()).sort((a, b) => a - b).forEach((l) => {
+    const column = cols.get(l)!;
+    const x = padX + l * spacingX;
+    let y = padY;
+    column.forEach((n) => {
+      n.x = x; n.y = y;
+      const h = state.heights.get(n.id) ?? n.h;
+      y += h + gapY;
+    });
+    maxX = Math.max(maxX, x + Math.max(...column.map((n) => Math.min(n.w, 240) || 0)));
+    maxY = Math.max(maxY, y - gapY);
+  });
+  view.width = Math.max(view.width, maxX + padX);
+  view.height = Math.max(view.height, maxY + padY);
+}
+
+// 径向同心布局：源节点(入度 0，第 0 层)在最内环，越往下游越往外扩成同心环。
+// · 每环 = 同一拓扑深度的所有节点，绕圆心均匀分布
+// · 每层起始角错开一个相位，避免「单节点环全落在正上方」把线性管线坍缩成一条竖线，
+//   让连续层在圆周上螺旋展开，整体呈圆润的「中心外扩」扇形 / 同心圆
+// · 环半径严格递增（考虑上一环最远节点 + 卡片半宽），保证环与环不套叠
+function radialLayout(view: IRView) {
+  const nodes = view.nodes;
+  if (nodes.length < 2) return;
+  const level = computeLevels(view);
+  const byLevel = new Map<number, IRNode[]>();
+  nodes.forEach((n) => {
+    const l = level.get(n.id) ?? 0;
+    const arr = byLevel.get(l) || []; arr.push(n); byLevel.set(l, arr);
+  });
+  const cardW = (n: IRNode) => Math.min(n.w || 240, 240);
+  const R0 = 200, DR = 320, PHASE = 0.62; // 每层起始角弧度，让单节点层在不同方向展开
+  let prevReach = 0; // 上一环最远节点中心到圆心的距离 + 半宽
+  for (const [l, ring] of Array.from(byLevel.entries()).sort((a, b) => a[0] - b[0])) {
+    const count = ring.length;
+    const avgW = ring.reduce((s, n) => s + cardW(n), 0) / count;
+    // 基础半径 = 同心圆递进；再与"同环相邻不重叠"所需半径、以及上一环外沿取较大者
+    let r = R0 + l * DR;
+    const need = count > 1 ? (avgW + 130) / (2 * Math.sin(Math.PI / count)) : 140;
+    r = Math.max(r, need);
+    if (r < prevReach + 150) r = prevReach + 150;
+    const start = -Math.PI / 2 + l * PHASE; // 错开一层相位
+    let reach = 0;
+    ring.forEach((n, i) => {
+      const ang = start + (count === 1 ? 0 : (i / count) * Math.PI * 2);
+      n.x = Math.cos(ang) * r;
+      n.y = Math.sin(ang) * r;
+      state.pos.set(n.id, { x: n.x, y: n.y });
+      reach = Math.max(reach, r + cardW(n) / 2);
+    });
+    prevReach = reach;
+  }
+  let maxR = 260;
+  nodes.forEach((n) => { maxR = Math.max(maxR, Math.hypot(n.x, n.y) + cardW(n) / 2); });
+  const C = maxR + 150;
+  view.width = C * 2;
+  view.height = C * 2;
+}
+
+// 规整矩阵平铺：行优先排布，每行固定列数(2..8)、行高取该行最高卡，同行对齐成规整行列（九宫格式）。
+// · 自动选列数让整体纵横比贴合视口 → 内容铺满不浪费空白，且卡片尽量保持原生大小不被 fit 压扁
+// · 行列规整：同列纵向对齐、同行横向对齐，一眼可扫，不再"按最短列瀑布流"堆成一条长条
+function gridLayout(view: IRView) {
+  const nodes = view.nodes;
+  if (nodes.length < 2) return;
+  const cardW = (n: IRNode) => Math.min(n.w || 240, 240);
+  const cardH = (n: IRNode) => state.heights.get(n.id) ?? n.h ?? 80;
+  const vw = viewport.clientWidth || 1440, vh = (viewport.clientHeight || 900) - 8;
+  const GX = 24, GY = 20, PAD = 80;
+  const n = nodes.length;
+  const CW = Math.max(...nodes.map(cardW));            // 统一列宽 → 同列对齐规整
+  let best: { cols: number; zoom: number; score: number } | null = null;
+  for (let cols = 2; cols <= 8; cols++) {
+    const rows = Math.ceil(n / cols);
+    const rowH = new Array<number>(rows).fill(0);
+    nodes.forEach((nd, i) => { const r = Math.floor(i / cols); rowH[r] = Math.max(rowH[r], cardH(nd)); });
+    const W = cols * CW + (cols - 1) * GX + PAD * 2;
+    const H = rowH.reduce((s, x) => s + x, 0) + (rows - 1) * GY + PAD * 2;
+    const zoom = Math.min(vw / W, vh / H);
+    const aspectErr = Math.abs(W / H - vw / vh);       // 贴视口比例 → 少留白
+    const score = aspectErr * 50 + Math.abs(1 - Math.min(zoom, 1)) * 100; // 卡片尽量原生大小不清
+    if (!best || score < best.score) best = { cols, zoom, score };
+  }
+  const cols = best!.cols;
+  const rows = Math.ceil(n / cols);
+  const rowH = new Array<number>(rows).fill(0);
+  nodes.forEach((nd, i) => { const r = Math.floor(i / cols); rowH[r] = Math.max(rowH[r], cardH(nd)); });
+  // 预置每行起点 y（末行不满也要推进，否则末行所有卡叠在同一个 y）
+  const rowY = new Array<number>(rows).fill(0);
+  let acc = PAD;
+  for (let r = 0; r < rows; r++) { rowY[r] = acc; if (r < rows - 1) acc += rowH[r] + GY; }
+  nodes.forEach((nd, i) => {
+    const r = Math.floor(i / cols), c = i % cols;
+    nd.x = PAD + c * (CW + GX);
+    nd.y = rowY[r];
+    state.pos.set(nd.id, { x: nd.x, y: nd.y });
+  });
+  view.width = cols * CW + (cols - 1) * GX + PAD * 2;
+  view.height = rowH.reduce((s, x) => s + x, 0) + (rows - 1) * GY + PAD * 2;
+}
+
+// 排版模板入口：radial=径向同心(中心外扩) / flow=分层流(尊重作者手摆) / grid=紧凑网格
+function runLayout(view: IRView, template: 'radial' | 'flow' | 'grid') {
+  if (template === 'radial') radialLayout(view);
+  else if (template === 'grid') gridLayout(view);
+  else layeredLayout(view);
+}
+function ensureLayout(view: IRView) {
+  if (layoutDone.has(view.id)) return;
+  runLayout(view, state.layoutTemplate);
+  layoutDone.add(view.id);
+}
+
+// 切换排版模板：清空布局标记并对当前视图重排（覆盖既有坐标），再整画重建。
+function applyLayoutTemplate(t: 'radial' | 'flow' | 'grid') {
+  if (state.layoutTemplate === t) return null;
+  state.layoutTemplate = t;
+  $('#layout-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
+    b.classList.toggle('active', b.dataset.layout === t));
+  const view = currentView();
+  layoutDone.delete(view.id);
+  // 覆盖式模板直接重排；flow 尊重作者手摆（authoredLayout 内部判断）
+  if (t !== 'flow') for (const n of view.nodes) { n.x = 0; n.y = 0; state.pos.delete(n.id); }
+  runLayout(view, t);
+  renderAll();
+  fitToView();
+  const names: Record<string, string> = { radial: '径向同心', flow: '分层流', grid: '紧凑网格' };
+  toast(`已切换排版模板：${names[t]}`, 'layout-grid');
+  return t;
+}
+
 /* ================= 小地图 ================= */
 const mm = $('#minimap')!;
 function renderMinimap() {
@@ -630,7 +966,39 @@ function colorOf(s: IRStatus): string {
 }
 
 /* ================= 视口变换 ================= */
-function clampZoom(z: number) { return Math.min(1.6, Math.max(0.25, z)); }
+function clampZoom(z: number) { return Math.min(1.6, Math.max(0.35, z)); }
+// 把世界边界收缩到"真实内容包围盒 + 留白"，并做原点归一化（整体平移到非负区域）。
+// · 高度取 state.heights 实测值（renderNodes 之后才有），不再回退到 JSON 过大的 n.h
+// · 若最左/最上落在负区，整组平移，避免内容被推到屏幕外
+function tightenWorldBounds() {
+  const view = currentView();
+  const ns = view.nodes;
+  if (!ns.length) { view.width = 320; view.height = 200; return; }
+  const PAD = 80;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of ns) {
+    // 用"实际渲染尺寸"收紧：声明宽高（尤其宽容器卡）常比真实卡片大几千 px，
+    // 若按声明值算，世界会被横向拉出大片空档、fit 缩到最小倍数、内容被挤偏。
+    const el = nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${n.id}"]`);
+    const w = el ? el.offsetWidth : (n.w || 240);
+    const h = el ? el.offsetHeight : (state.heights.get(n.id) ?? n.h ?? 48);
+    maxX = Math.max(maxX, n.x + w);
+    maxY = Math.max(maxY, n.y + h);
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+  }
+  // 原点归一化：最左/最上至少留 PAD 边距
+  const ox = (minX < PAD) ? PAD - minX : 0;
+  const oy = (minY < PAD) ? PAD - minY : 0;
+  if (ox || oy) for (const n of ns) {
+    n.x += ox; n.y += oy;
+    const el = nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${n.id}"]`);
+    if (el) { el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; }
+  }
+  maxX += ox; maxY += oy;
+  view.width = Math.max(maxX + PAD, 320);
+  view.height = Math.max(maxY + PAD, 200);
+}
 function applyTransform() {
   world.style.transform = `translate(${state.panX}px,${state.panY}px) scale(${state.zoom})`;
   world.style.width = `${viewW()}px`;
@@ -640,7 +1008,7 @@ function applyTransform() {
 }
 function fitToView() {
   const vw = viewport.clientWidth, vh = viewport.clientHeight;
-  state.zoom = clampZoom(Math.min(vw / viewW(), vh / viewH(), 1.15));
+  state.zoom = clampZoom(Math.min(vw / viewW(), vh / viewH(), 1.25));
   state.panX = (vw - viewW() * state.zoom) / 2;
   state.panY = (vh - viewH() * state.zoom) / 2;
   applyTransform();
@@ -679,6 +1047,7 @@ function breadcrumb() {
   bc.querySelector<HTMLElement>('.dslw-bc-project')!.addEventListener('click', () => backTo(state.stack[0].id));
 }
 function goToView(view: IRView, id: string, label: string) {
+  ensureLayout(view);
   // 把节点坐标(map by id)重置为当前视图新坐标（不同来源 id 可能不同）
   state.pos = new Map(view.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   // 避免 crumbs 重复（被 drill 调用时 id 唯一；被 breadcrumb 复用）
@@ -738,6 +1107,8 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.stack = [p.root];
   state.crumbs = [];
   state.selectedId = '';
+  layoutDone.clear();                       // 新数据源重新排版
+  ensureLayout(p.root);
   state.pos = new Map(p.root.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   seedAutoProbes(); // LLM 自动埋点：运行轨迹含 unexpected 的卡默认挂探针
   state.contract = buildContract(p.root); // 运行时契约台帐：重建静态基线（不写回原始 DSL）
@@ -752,6 +1123,9 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
 }
 
 /* ================= 右侧面板（IR） ================= */
+function explainSummary(p: IRPanel): string {
+  return p.explain?.what ? `${esc(p.explain.what)}${p.explain?.why ? ` · ${esc(p.explain.why)}` : ''}` : '';
+}
 function renderPanel() {
   const n = currentView().nodes.find((x) => x.id === state.selectedId);
   if (!n) { panel.innerHTML = `<div class="dslw-panel-body"><div class="dslw-empty">点击一个节点查看详情、问题与参数。</div></div>`; return; }
@@ -777,29 +1151,44 @@ function renderPanel() {
     </div>
     ${probe
       ? `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">已观测 <b style="color:var(--dslw-warning-text)">${probe.runs}</b> 次</span><span class="dslw-flowcard-via">${probe.runs >= RESIDUAL_THRESHOLD ? '⚠ 疑似忘拔' : '正常'}</span></div>`
-      + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">入：${probe.observed?.input.join('、') || '—'}</span></div>`
-      + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">出：${probe.observed?.output.join('、') || '—'}</span></div>`
+      + runProbeHtml(probe)
+      + renderProbeTrace(n.id)
       : `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">只观测这一张卡的入/出数据名，不影响其它卡片</span></div>`}
   </div>`;
-  const tabOrder: PanelTab[] = ['issues', 'params', 'code', 'io'];
+  const tabOrder: PanelTab[] = ['issues', 'params', 'code', 'approve', 'io'];
   const has = (t: PanelTab) =>
-    t === 'issues' ? (p.issues?.length ?? 0) > 0
+    t === 'approve' ? true
+    : t === 'issues' ? (p.issues?.length ?? 0) > 0
     : t === 'params' ? (p.params?.length ?? 0) > 0
     : t === 'code' ? !!(p.code && p.code.length)
-    : !!p.io;
-  const defaultTab: PanelTab = tabOrder.find(has) || 'params';
-  state.tab = defaultTab;
+      : !!p.io;
 
-  const tabsHtml = tabOrder.filter(has).map((t) => {
-    let label = t === 'params' ? '参数配置' : t === 'issues' ? `问题清单 (${p.issues?.length ?? 0})` : t === 'code' ? '关联代码' : '输入输出';
-    return `<button class="dslw-tab ${t === defaultTab ? 'active' : ''}" data-tab="${t}">${label}</button>`;
-  }).join('') || `<button class="dslw-tab active" data-tab="params">概览</button>`;
+  // 折叠式手风琴：默认第一个有内容的展开
+  const sectionsHtml = tabOrder.filter(has).map((t, idx) => {
+    const label = t === 'params' ? '参数配置' : t === 'issues' ? `问题清单 (${p.issues?.length ?? 0})` : t === 'code' ? '关联代码' : t === 'approve' ? '代码审批' : '输入输出';
+    const open = idx === 0; // 默认首项展开
+    return `
+<div class="dslw-accordion-item ${open ? 'is-open' : ''}">
+  <button class="dslw-accordion-heading" data-acc="${t}">
+    <span class="dslw-accordion-title">${label}</span>
+    <i data-lucide="chevron-down" class="dslw-accordion-chevron"></i>
+  </button>
+  <div class="dslw-accordion-body">${paneHtml(t, p)}</div>
+</div>`;
+  }).join('');
 
-  const sectionHtml = tabOrder.map((t) =>
-    has(t)
-      ? `<div class="dslw-panel-section ${t === defaultTab ? 'is-active' : ''}" data-pane="${t}">${paneHtml(t, p)}</div>`
-      : `<div class="dslw-panel-section ${t === defaultTab ? 'is-active' : ''}" data-pane="${t}"><div class="dslw-empty">暂无</div></div>`
-  ).join('');
+  // 数据流 + 局部探针 合并为一个可收回手风琴（默认折叠）：看数据流、埋探针、运行观测一处搞定
+  const auxHtml = [{
+    l: '数据流 · 探针',
+    b: (flowBlock || `<div class="dslw-empty">该卡暂无数据流绑定</div>`) + probeBlock,
+  }].map((a, i) => `
+<div class="dslw-accordion-item">
+  <button class="dslw-accordion-heading" data-acc="__aux${i}">
+    <span class="dslw-accordion-title">${a.l}</span>
+    <i data-lucide="chevron-down" class="dslw-accordion-chevron"></i>
+  </button>
+  <div class="dslw-accordion-body">${a.b}</div>
+</div>`).join('');
 
   panel.innerHTML = `
     <div class="dslw-panel-header">
@@ -807,16 +1196,10 @@ function renderPanel() {
       ${p.badge ? `<span class="dslw-badge ${p.badge.cls}">${esc(p.badge.text)}</span>` : ''}
       <div class="dslw-panel-title">${esc(p.title)}</div>
       <div class="dslw-panel-subtitle">${esc(p.subtitle)}</div>
-      ${p.explain ? `<div class="dslw-explain-card">
-        <div class="dslw-explain-title">这是什么？</div><div class="dslw-explain-body">${esc(p.explain.what)}</div>
-        ${p.explain.why ? `<div class="dslw-explain-title">为什么需要它？</div><div class="dslw-explain-body">${esc(p.explain.why)}</div>` : ''}
-      </div>` : ''}
-      ${flowBlock}
-      ${probeBlock}
-      ${n.children ? `<div class="dslw-panel-drill"><i data-lucide="chevrons-down"></i>内含子图 <b>${n.children.nodes.length}</b> 个节点，可双击节点或点击沙盘上的展开按钮下钻</div>` : ''}
+      <div class="dslw-panel-header-sub">${explainSummary(p)}</div>
+      <div class="dslw-panel-header-sub">${n.children ? `内含子图 <b>${n.children.nodes.length}</b> 个节点 · 双击节点或点沙盘展开按钮下钻` : ''}</div>
     </div>
-    <div class="dslw-tabs no-scrollbar">${tabsHtml}</div>
-    <div class="dslw-panel-body">${sectionHtml}</div>
+    <div class="dslw-panel-body accordion">${auxHtml}${sectionsHtml}</div>
     <div class="dslw-feedback">
       <div class="dslw-feedback-title">提交你的看法 · ${esc(n.label)}</div>
       <div class="dslw-feedback-actions" id="fb-actions">
@@ -831,8 +1214,13 @@ function renderPanel() {
   icons();
 
   $('#panel-close')!.addEventListener('click', () => panel.classList.remove('is-open'));
-  panel.querySelectorAll<HTMLElement>('.dslw-tab').forEach((tb) =>
-    tb.addEventListener('click', () => switchTab(tb.dataset.tab as PanelTab)));
+  // 手风琴：点击标题展开/折叠
+  panel.querySelectorAll<HTMLElement>('.dslw-accordion-heading').forEach((head) =>
+    head.addEventListener('click', () => {
+      const item = head.parentElement!;
+      item.classList.toggle('is-open');
+      icons(); // 重新渲染箭头 icon
+    }));
   $('#fb-actions')!.querySelectorAll<HTMLElement>('.dslw-fb-btn').forEach((b) =>
     b.addEventListener('click', () => {
       state.feedback = b.dataset.fb as FeedbackAction;
@@ -843,6 +1231,15 @@ function renderPanel() {
   panel.querySelectorAll<HTMLElement>('.dslw-issue-btn').forEach((b) => b.addEventListener('click', onIssueAction));
   panel.querySelectorAll<HTMLInputElement>('input, select').forEach((i) =>
     i.addEventListener('input', () => toast('参数已更新（本地预览）', 'refresh-cw')));
+  // 代码审批：刷新按钮 + 首个面板打开即拉取待审变更
+  const apvRefresh = panel.querySelector<HTMLElement>('[data-apv-refresh]');
+  if (apvRefresh) apvRefresh.addEventListener('click', () => refreshApprovals());
+  const apvList = panel.querySelector<HTMLElement>('#code-approve-list');
+  if (apvList) apvList.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-apv-action]');
+    if (btn) void onApproveAction(btn.dataset.apvAction as 'approve' | 'reject', btn.dataset.apvId as string);
+  });
+  if (currentProjectDir) refreshApprovals();
   panel.classList.add('is-open');
 }
 function emptyPanel(n: IRNode): IRPanel {
@@ -857,6 +1254,7 @@ function paneHtml(t: PanelTab, p: IRPanel): string {
   if (t === 'params') return paramsHtml(p.params ?? []);
   if (t === 'issues') return issueList(p);
   if (t === 'code') return codeHtml(p.code ?? []);
+  if (t === 'approve') return approveHtml();
   return ioHtml(p.io!);
 }
 function paramsHtml(params: IRParam[]): string {
@@ -903,11 +1301,95 @@ function ioHtml(io: { input?: string; output?: string }): string {
     <div class="dslw-code-label">输入示例</div><div class="dslw-codeblock">${esc(io.input || '{ }')}</div>
     <div class="dslw-code-label">输出示例</div><div class="dslw-codeblock">${esc(io.output || '{ }')}</div>`;
 }
-function switchTab(tab: PanelTab) {
-  if (!tab) return;
-  state.tab = tab;
-  panel.querySelectorAll('.dslw-tab').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.tab === tab));
-  panel.querySelectorAll('.dslw-panel-section').forEach((s) => s.classList.toggle('is-active', (s as HTMLElement).dataset.pane === tab));
+/* ================= 代码审批面板（关联代码同级） ================= */
+function approveHtml(): string {
+  if (!currentProjectDir)
+    return `<div class="dslw-empty">未绑定代码目录。连接 design-canvas API 后，LLM 提交的代码变更会出现在这里供你审批。</div>`;
+  return `
+    <div class="dslw-approve-bar">
+      <button class="dslw-apv-btn" data-apv-refresh><i data-lucide="refresh-cw"></i>刷新</button>
+      <span class="dslw-approve-dir" title="${esc(currentProjectDir)}">${esc(shortDir(currentProjectDir))}</span>
+    </div>
+    <div id="code-approve-list" class="dslw-approve-list"><div class="dslw-empty">正在读取变更…</div></div>`;
+}
+function shortDir(dir: string): string {
+  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.length > 2 ? '…/' + parts.slice(-2).join('/') : dir;
+}
+function statusChip(c: CodeChange): string {
+  if (c.status === 'executed') return `<span class="dslw-status-chip executed">已执行</span>`;
+  if (c.status === 'rejected') return `<span class="dslw-status-chip rejected">已驳回</span>`;
+  return `<span class="dslw-status-chip pending">待审批</span>`;
+}
+function diffHtml(c: CodeChange): string {
+  const d = c.diffs?.[0];
+  if (!d) return `<div class="dslw-diff pre"><div class="dslw-diff-pre">${esc(c.preview || '…')}</div></div>`;
+  const pathLine = d.path ? `<div class="dslw-diff-head">${esc(d.path || d.op || 'diff')}</div>` : '';
+  const before = String(d.before ?? '');
+  const after = String(d.after ?? '');
+  return `<div class="dslw-diff">${pathLine}<div class="dslw-diff-body">
+    ${before.trim() !== '' ? `<div class="dslw-diff-label">- 之前</div><pre class="dslw-diff-pre rem">${esc(before)}</pre>` : ''}
+    ${after.trim() !== '' ? `<div class="dslw-diff-label">+ 之后</div><pre class="dslw-diff-pre add">${esc(after)}</pre>` : ''}
+  </div></div>`;
+}
+function approveCardHtml(c: CodeChange): string {
+  const summ = (c.summary || []).map((s) => `<span class="dslw-chip">${esc(s)}</span>`).join('');
+  const err = c.lastError ? `<div class="dslw-unresolved">阻断/异常：${esc(c.lastError)}</div>` : '';
+  const actions = c.status === 'pending'
+    ? `<div class="dslw-approve-actions">
+        <button class="dslw-apv-btn primary" data-apv-action="approve" data-apv-id="${esc(c.id)}">通过</button>
+        <button class="dslw-apv-btn danger" data-apv-action="reject" data-apv-id="${esc(c.id)}">驳回</button>
+      </div>`
+    : (c.result ? `<div class="dslw-unresolved">${esc(c.result)}</div>` : '');
+  return `<div class="dslw-approve-card">
+    <div class="dslw-approve-head">
+      <span class="dslw-approve-label">${esc(c.label)}</span>${statusChip(c)}
+    </div>
+    ${summ ? `<div class="dslw-approve-summary">${summ}</div>` : ''}
+    ${diffHtml(c)}
+    ${err}
+    ${actions}
+  </div>`;
+}
+async function refreshApprovals() {
+  const el = $('#code-approve-list');
+  if (!el || !currentProjectDir) return;
+  el.innerHTML = `<div class="dslw-empty"><span class="spinner"></span> 正在读取变更…</div>`;
+  try {
+    const changes = await listChanges(currentProjectDir);
+    el.innerHTML = changes.length ? changes.map(approveCardHtml).join('') : `<div class="dslw-empty">没有待审批的代码变更</div>`;
+    icons();
+  } catch (e) {
+    el.innerHTML = `<div class="dslw-empty">读取失败：${esc((e as Error).message)}</div>`;
+  }
+}
+async function onApproveAction(action: 'approve' | 'reject', id: string) {
+  if (!currentProjectDir) return;
+  try {
+    if (action === 'approve') {
+      const r = await approveChange(currentProjectDir, id);
+      if (r.success) { recordCodeView('保留', r.result || '已执行写盘'); toast(`已执行：${r.result || '写盘完成'}`, 'check'); }
+      else toast(`审批失败：${r.error || '未知'}`, 'alert');
+    } else {
+      const r = await rejectChange(currentProjectDir, id);
+      if (r.success) { recordCodeView('删除', r.result || '已驳回丢弃'); toast(`已驳回：${r.result || '丢弃完成'}`, 'x'); }
+      else toast(`驳回失败：${r.error || '未知'}`, 'alert');
+    }
+    refreshApprovals();
+  } catch (e) {
+    toast('design-canvas API 异常：' + (e as Error).message, 'alert');
+  }
+}
+/** 复用「提交看法」机制：把审批决定落成一条看法反馈（保留=通过 / 删除=驳回） */
+function recordCodeView(action: FeedbackAction, note: string) {
+  state.feedback = action;
+  const fb = $('#fb-input') as HTMLTextAreaElement | null;
+  if (fb) {
+    fb.value = fb.value.trim() ? fb.value.trim() + '\n' + note : note;
+    const actBtn = panel.querySelector<HTMLElement>(`.dslw-fb-btn[data-fb="${action}"]`);
+    panel.querySelectorAll('.dslw-fb-btn').forEach((x) => x.classList.remove('active'));
+    actBtn?.classList.add('active');
+  }
 }
 function onIssueAction(e: Event) {
   const btn = e.currentTarget as HTMLElement;
@@ -917,9 +1399,9 @@ function onIssueAction(e: Event) {
   issueEl.classList.add('resolved');
   pushLog('issue', `${msg}（${issueEl.querySelector('.dslw-issue-title')?.textContent || '问题'}）`);
   updateSideBadges();
-  const tabTitle = panel.querySelector<HTMLElement>('.dslw-tab[data-tab="issues"]');
+  const accTitle = panel.querySelector<HTMLElement>('.dslw-accordion-heading[data-acc="issues"] .dslw-accordion-title');
   const remain = panel.querySelectorAll('.dslw-issue:not(.resolved)').length;
-  if (tabTitle && !remain) tabTitle.textContent = '问题清单 (0)';
+  if (accTitle) accTitle.textContent = `问题清单 (${remain})`;
   toast(msg, action === 'accept' ? 'check' : 'message-square');
 }
 function sendFeedback() {
@@ -951,15 +1433,31 @@ function toast(msg: string, icon = 'info') {
 function renderAll() {
   // 先建注册表：节点卡片要据此标注"产出名 / 来源"（数据名匹配免连线的前提）
   state.reg = buildRegistry(currentView());
+  // 先渲染并测量真实卡片高度：收紧世界必须用"实际渲染尺寸"，否则会回退到 JSON 里
+  // 过大的声明高度（n.h），导致世界比内容虚高几千 px、fit 缩到最小倍数后内容散落。
+  renderNodes();
+  relayoutByTemplate();                      // 用实测高宽重排当前模板（声明 n.h 常虚高几千 px）
+  tightenWorldBounds();                        // 世界边界收缩到"真实内容包围盒 + 留白"
   world.style.width = `${viewW()}px`;
   world.style.height = `${viewH()}px`;
-  renderNodes();
   renderConnections();
   renderMinimap();
   breadcrumb();
   if (state.selectedId) renderPanel();
   else panel.classList.contains('is-open') && renderPanel();
   refreshRegistry(false);
+}
+// 布局模板依赖"真实渲染尺寸"（尤其行/环间距）。首遍 ensureLayout 时 state.heights 尚未测量，
+// cardH 会回退到 DSL 声明的 n.h——那常常虚高几千 px，把行距/环距撑出大片空洞。
+// 因此在 renderNodes 测量出真实高度后，用实测值重排一次，得到紧凑规整的最终坐标。
+function relayoutByTemplate() {
+  const view = currentView();
+  runLayout(view, state.layoutTemplate);
+  for (const n of view.nodes) {
+    state.pos.set(n.id, { x: n.x, y: n.y });
+    const el = nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${n.id}"]`);
+    if (el) { el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; }
+  }
 }
 
 /* ================= 数据名注册表 ================= */
@@ -1128,6 +1626,9 @@ function bindStatic() {
 
   $('#view-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
     b.addEventListener('click', () => applyViewMode(b.dataset.view as 'global' | 'detail')));
+
+  $('#layout-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
+    b.addEventListener('click', () => applyLayoutTemplate(b.dataset.layout as 'radial' | 'flow' | 'grid')));
 
   $('#ai-regenerate')!.addEventListener('click', () => {
     toast('AI 正在重新生成 DSL…', 'sparkles');
@@ -1359,14 +1860,26 @@ function openSidebar() { $('#sidebar')!.classList.add('is-open'); $('#backdrop')
 function closeSidebar() { $('#sidebar')!.classList.remove('is-open'); $('#backdrop')!.classList.remove('is-visible'); }
 
 /* ================= 初始化 ================= */
-function init() {
+async function init() {
   bindStatic();
-  loadProject(sources[0].project, true);
-  // 基线版本：当前真实 DSL 快照，作为版本历史的第一条
+  // M1 · 吃 API：优先从 design-canvas 后端拉实时 DSL，失败回退本地快照（不黑屏）
+  const live = await resolveLiveSource();
+  if (live) {
+    currentProjectDir = live.projectDir;
+    currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
+    loadProject(live.source.project, true);
+    toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
+    (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
+  } else {
+    loadProject(sources[0].project, true);
+    toast('未连接 design-canvas API，已用本地快照', 'info');
+    (window as any).__dslwLive = { connected: false };
+  }
+  // 基线版本：当前 DSL 快照，作为版本历史的第一条
   state.versions.push({
     name: 'v1', time: fmtTime(Date.now()), ts: Date.now(), source: 'baseline',
     nodeCount: countNodes(state.project.root), viewCount: 1 + subtreeCount(state.project.root),
-    changes: ['基线快照：真实 design-canvas DSL 归一化导入'],
+    changes: ['基线快照：design-canvas DSL 归一化导入'],
     contract: structuredClone(state.contract), // 基线契约快照，供版本差异对比
   });
   updateSideBadges();
@@ -1379,6 +1892,7 @@ function init() {
 (window as any).__dslwContract = {
   state,
   buildContract, applyProbeObservation, renderAll,
+  radialLayout, gridLayout, layeredLayout, computeLevels, applyLayoutTemplate,
   seedBugDemo(): boolean {
     const c = state.contract[0];
     if (!c) return false;
