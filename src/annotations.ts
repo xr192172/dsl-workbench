@@ -11,7 +11,7 @@
 import { createIcons, icons as lucideIcons } from 'lucide';
 import { API_BASE } from './data/api';
 
-export type NoteType = 'highlight' | 'arrow' | 'sticky' | 'text';
+export type NoteType = 'highlight' | 'arrow' | 'oval' | 'sticky' | 'text';
 
 export interface AnnotationNote {
   id: string;
@@ -25,7 +25,7 @@ export interface AnnotationNote {
   created?: string;
 }
 
-export type NoteTool = 'off' | 'select' | 'hand' | 'highlight' | 'arrow' | 'sticky' | 'text';
+export type NoteTool = 'off' | 'select' | 'hand' | 'highlight' | 'arrow' | 'oval' | 'sticky' | 'text';
 
 export interface AnnoHost {
   /** 主画布状态（引用，批注层直接复用缩放/平移；不拷贝避免两处状态漂移） */
@@ -42,9 +42,28 @@ export interface AnnoHost {
 }
 
 const DEFAULT_COLORS: Record<NoteType, string> = {
-  highlight: '#fbbf24', arrow: '#ef4444', sticky: '#fde68a', text: '#1e293b',
+  highlight: '#fbbf24', arrow: '#ef4444', oval: '#ef4444', sticky: '#fde68a', text: '#1e293b',
 };
 const PALETTE = ['#fbbf24', '#ef4444', '#3b82f6', '#10b981', '#a855f7'];
+
+/** 颜色加深（用于高亮笔双层笔触的内芯） */
+function darken(hex: string, f: number): string {
+  const m = hex.replace('#', '');
+  const v = (m.length === 3 ? m.split('').map((x) => x + x).join('') : m).slice(0, 6);
+  const num = parseInt(v, 16);
+  if (Number.isNaN(num)) return hex;
+  const r = Math.round(((num >> 16) & 255) * (1 - f));
+  const g = Math.round(((num >> 8) & 255) * (1 - f));
+  const b = Math.round((num & 255) * (1 - f));
+  return `rgb(${r},${g},${b})`;
+}
+
+/** 便签微旋转：按 id 稳定散列，-1.8°..1.8°，重渲染/重载后不跳 */
+function stableRot(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return ((h % 5) - 2) * 0.9;
+}
 
 let host: AnnoHost;
 let svg: SVGSVGElement;
@@ -58,10 +77,10 @@ let selectedId: string | null = null;
 let editingId: string | null = null;
 let editingBox: HTMLTextAreaElement | null = null;
 let saveTimer: number | null = null;
-let drawing: { type: 'highlight' | 'arrow'; noteId: string; points: number[][] } | null = null;
+let drawing: { type: 'highlight' | 'arrow' | 'oval'; noteId: string; points: number[][] } | null = null;
 let drag: { id: string; offX: number; offY: number } | null = null;
 let pan: { startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean } | null = null;
-let draft: SVGPathElement | null = null;
+let draft: SVGElement | null = null;
 
 const uid = () =>
   'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -94,11 +113,20 @@ function markerDefsHtml(): string {
     color,
     ...notes.filter((n) => n.type === 'arrow').map((n) => n.color || DEFAULT_COLORS.arrow),
   ]);
+  const hlCols = new Set<string>([
+    ...notes.filter((n) => n.type === 'highlight').map((n) => n.color || DEFAULT_COLORS.highlight),
+  ]);
   let s = '<defs>';
   cols.forEach((c) => {
     const id = safeId(c);
     s += `<marker id="note-arrowhead-${id}" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto">` +
       `<path d="M0,0 L11,5.5 L0,11 Z" fill="${c}"/></marker>`;
+  });
+  // 高亮笔斜刷纹理：45° 平行斜纹 pattern（随 world transform 缩放，保持画布质感）
+  hlCols.forEach((c) => {
+    const id = safeId(c);
+    s += `<pattern id="note-hatch-${id}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+      `<line x1="0" y1="0" x2="0" y2="7" stroke="${c}" stroke-width="2.1" opacity="0.55"/></pattern>`;
   });
   s += '</defs>';
   return s;
@@ -110,9 +138,12 @@ function noteSvg(n: AnnotationNote): string {
   if (n.type === 'highlight') {
     const d = polylineD(n.points || []);
     const sw = n.strokeWidth ?? 12;
+    const core = darken(c, 0.38);
     return `<g class="note${sel}" data-nid="${n.id}" data-type="highlight">` +
       `<path class="note-hit" d="${d}" stroke="transparent" stroke-width="${sw + 16}" fill="none"/>` +
       `<path class="note-highlight" d="${d}" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+      `<path class="note-highlight-hatch" d="${d}" stroke="url(#note-hatch-${safeId(c)})" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+      `<path class="note-highlight-core" d="${d}" stroke="${core}" stroke-width="${Math.max(2.5, sw * 0.42)}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
       `</g>`;
   }
   if (n.type === 'arrow') {
@@ -127,8 +158,23 @@ function noteSvg(n: AnnotationNote): string {
       `<path class="note-arrow" d="${d}" stroke="${c}" stroke-width="${sw}" marker-end="url(#note-arrowhead-${safeId(c)})" fill="none" stroke-linecap="round"/>` +
       `</g>`;
   }
+  if (n.type === 'oval') {
+    const p = n.points || [];
+    if (p.length < 2) return '';
+    const [cx, cy] = p[0];
+    const [ex, ey] = p[1];
+    const rx = Math.abs(ex - cx), ry = Math.abs(ey - cy);
+    if (rx < 3 || ry < 3) return '';
+    return `<g class="note${sel}" data-nid="${n.id}" data-type="oval">` +
+      `<ellipse class="note-hit" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" stroke="transparent" stroke-width="16" fill="none"/>` +
+      `<ellipse class="note-oval" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" stroke="${c}" stroke-width="${n.strokeWidth ?? 2.5}"/>` +
+      `</g>`;
+  }
   if (n.type === 'sticky') {
-    return `<g class="note${sel}" data-nid="${n.id}" data-type="sticky">` +
+    const rot = stableRot(n.id);
+    const cx = (n.x ?? 0) + (n.w ?? 160) / 2;
+    const cy = (n.y ?? 0) + (n.h ?? 104) / 2;
+    return `<g class="note${sel}" data-nid="${n.id}" data-type="sticky" transform="rotate(${rot} ${cx} ${cy})">` +
       `<foreignObject class="note-fo" x="${n.x ?? 0}" y="${n.y ?? 0}" width="${n.w ?? 160}" height="${n.h ?? 104}">` +
       `<div class="note-sticky" style="background:${c};">${esc(n.text ?? '')}</div>` +
       `</foreignObject></g>`;
@@ -252,6 +298,7 @@ function buildToolbar() {
     ['hand', 'hand', '抓手（平移）'],
     ['highlight', 'pen-line', '高亮笔'],
     ['arrow', 'move-up-right', '箭头'],
+    ['oval', 'circle', '圈注'],
     ['sticky', 'sticky-note', '便签'],
     ['text', 'type', '文本'],
   ];
@@ -410,7 +457,9 @@ function onSvgPointerDown(e: PointerEvent) {
       const id = el.getAttribute('data-nid')!;
       selectNote(id);
       const n = notes.find((x) => x.id === id)!;
-      drag = { id, offX: wpt[0] - (n.x ?? 0), offY: wpt[1] - (n.y ?? 0) };
+      const ax = n.type === 'oval' ? (n.points?.[0]?.[0] ?? 0) : (n.x ?? 0);
+      const ay = n.type === 'oval' ? (n.points?.[0]?.[1] ?? 0) : (n.y ?? 0);
+      drag = { id, offX: wpt[0] - ax, offY: wpt[1] - ay };
       e.preventDefault();
       svg.setPointerCapture(e.pointerId);
     } else {
@@ -419,12 +468,13 @@ function onSvgPointerDown(e: PointerEvent) {
     }
     return;
   }
-  if (tool === 'highlight' || tool === 'arrow') {
+  if (tool === 'highlight' || tool === 'arrow' || tool === 'oval') {
     e.preventDefault();
     const id = uid();
+    const sw = tool === 'highlight' ? 12 : tool === 'arrow' ? 3 : 2.5;
     notes.push({
       id, type: tool, points: [wpt],
-      color, strokeWidth: tool === 'highlight' ? 12 : 3,
+      color, strokeWidth: sw,
       created: new Date().toISOString(),
     });
     selectedId = id;
@@ -464,8 +514,15 @@ function onSvgPointerMove(e: PointerEvent) {
     const wpt = toWorld(e);
     const n = notes.find((x) => x.id === drag!.id);
     if (n) {
-      n.x = Math.round(wpt[0] - drag!.offX);
-      n.y = Math.round(wpt[1] - drag!.offY);
+      if (n.type === 'oval' && n.points?.length) {
+        const nx = wpt[0] - drag!.offX, ny = wpt[1] - drag!.offY;
+        const dx = nx - n.points[0][0], dy = ny - n.points[0][1];
+        n.points[0] = [nx, ny];
+        n.points[1] = [n.points[1][0] + dx, n.points[1][1] + dy];
+      } else {
+        n.x = Math.round(wpt[0] - drag!.offX);
+        n.y = Math.round(wpt[1] - drag!.offY);
+      }
     }
     renderNotes();
     return;
@@ -473,10 +530,15 @@ function onSvgPointerMove(e: PointerEvent) {
   if (drawing) {
     const wpt = toWorld(e);
     const pts = drawing.points;
-    const last = pts[pts.length - 1];
-    const minD = drawing.type === 'highlight' ? 1.5 : 2.5;
-    if (Math.hypot(wpt[0] - last[0], wpt[1] - last[1]) < minD) return;
-    pts.push(wpt);
+    if (drawing.type === 'oval') {
+      pts.length = 1;
+      pts.push(wpt);
+    } else {
+      const last = pts[pts.length - 1];
+      const minD = drawing.type === 'highlight' ? 1.5 : 2.5;
+      if (Math.hypot(wpt[0] - last[0], wpt[1] - last[1]) < minD) return;
+      pts.push(wpt);
+    }
     updateDraft();
   }
 }
@@ -506,7 +568,9 @@ function onSvgPointerUp() {
       const pts = d.points;
       const tooShort =
         d.type === 'highlight' ? pts.length < 4
-          : pts.length < 2 || Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) < 6;
+          : d.type === 'oval'
+            ? pts.length < 2 || Math.max(Math.abs(pts[1][0] - pts[0][0]), Math.abs(pts[1][1] - pts[0][1])) < 8
+            : pts.length < 2 || Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) < 6;
       if (tooShort) {
         notes = notes.filter((x) => x.id !== n.id);
         if (selectedId === n.id) selectedId = null;
@@ -530,10 +594,13 @@ function startPan(e: PointerEvent) {
 }
 
 function showDraft() {
-  if (!draft) {
-    draft = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  const isOval = drawing?.type === 'oval';
+  const want = isOval ? 'ellipse' : 'path';
+  if (!draft || draft.tagName !== want) {
+    if (draft) draft.remove();
+    draft = document.createElementNS('http://www.w3.org/2000/svg', want);
     draft.id = 'note-draft';
-    draft.setAttribute('fill', 'none');
+    if (!isOval) draft.setAttribute('fill', 'none');
     svg.appendChild(draft);
   }
   updateDraft();
@@ -541,6 +608,19 @@ function showDraft() {
 function updateDraft() {
   if (!draft || !drawing) return;
   const pts = drawing.points;
+  if (drawing.type === 'oval') {
+    const [cx, cy] = pts[0];
+    const [ex, ey] = pts[1] || pts[0];
+    draft.style.opacity = '0.65';
+    draft.setAttribute('cx', String(cx));
+    draft.setAttribute('cy', String(cy));
+    draft.setAttribute('rx', String(Math.abs(ex - cx)));
+    draft.setAttribute('ry', String(Math.abs(ey - cy)));
+    draft.setAttribute('stroke', color);
+    draft.setAttribute('stroke-width', '2.5');
+    draft.setAttribute('stroke-dasharray', '7 5');
+    return;
+  }
   draft.style.opacity = drawing.type === 'highlight' ? '0.55' : '0.8';
   if (drawing.type === 'highlight') {
     draft.setAttribute('d', polylineD(pts));

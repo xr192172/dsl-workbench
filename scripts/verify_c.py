@@ -95,7 +95,17 @@ with sync_playwright() as p:
     print("3. arrow notes:", len([x for x in n if x["type"] == "arrow"]))
     assert any(x["type"] == "arrow" for x in n), "箭头未生成图元"
 
-    # Phase 4 · 便签：点按放置 → 编辑框输入 → 失焦提交
+    # Phase 4 · 圈注：拖拽中心→边缘 → 生成 oval 图元（红虚线椭圆）
+    page.click('.dslw-note-tool[data-tool="oval"]')
+    page.wait_for_timeout(150)
+    draw(page, [(cx - 40, cy + 20), (cx + 70, cy + 90)])
+    page.wait_for_timeout(200)
+    n = notes(page)
+    ovals = [x for x in n if x["type"] == "oval"]
+    print("4. oval notes:", [(round(x["points"][0][0]), round(x["points"][0][1]), round(abs(x["points"][1][0] - x["points"][0][0])), round(abs(x["points"][1][1] - x["points"][0][1]))) for x in ovals])
+    assert ovals and abs(ovals[0]["points"][1][0] - ovals[0]["points"][0][0]) > 8, "圈注未生成椭圆图元"
+
+    # Phase 5 · 便签：点按放置 → 编辑框输入 → 失焦提交
     page.click('.dslw-note-tool[data-tool="sticky"]')
     page.wait_for_timeout(150)
     page.mouse.click(rect["x"] + 140, rect["y"] + 120)
@@ -107,10 +117,10 @@ with sync_playwright() as p:
     page.wait_for_timeout(250)
     n = notes(page)
     sticky = [x for x in n if x["type"] == "sticky"]
-    print("4. sticky:", [(x.get("text"), round(x.get("x", 0)), round(x.get("y", 0))) for x in sticky])
+    print("5. sticky:", [(x.get("text"), round(x.get("x", 0)), round(x.get("y", 0))) for x in sticky])
     assert sticky and sticky[0]["text"] == "这里需要人工复核", "便签文本未提交"
 
-    # Phase 5 · 文本：点按放置 → 输入 → Enter 提交
+    # Phase 6 · 文本：点按放置 → 输入 → Enter 提交
     page.click('.dslw-note-tool[data-tool="text"]')
     page.wait_for_timeout(150)
     page.mouse.click(rect["x"] + 200, rect["y"] + 220)
@@ -122,32 +132,32 @@ with sync_playwright() as p:
     page.wait_for_timeout(250)
     n = notes(page)
     txt = [x for x in n if x["type"] == "text"]
-    print("5. text:", [(x.get("text"), round(x.get("w", 0))) for x in txt])
+    print("6. text:", [(x.get("text"), round(x.get("w", 0))) for x in txt])
     assert txt and txt[0]["text"] == "TODO: 补充边界", "文本未提交"
     page.screenshot(path="c_stage_created.png", full_page=False)
 
-    # Phase 6 · 持久化：防抖写后端 → GET 校验计数
+    # Phase 7 · 持久化：防抖写后端 → GET 校验计数
     ok = wait_for(page, f"() => window.__dslwNotes.getNotes().length >= {len(notes(page))}", 5000)
     time.sleep(1.0)  # 等防抖 800ms + 请求落地
     backend = api_get_notes()
-    print("6. backend notes count:", len(backend), "| frontend:", len(notes(page)))
-    assert len(backend) == len(notes(page)) and len(backend) >= 4, "后端未同步批注数据"
+    print("7. backend notes count:", len(backend), "| frontend:", len(notes(page)))
+    assert len(backend) == len(notes(page)) and len(backend) >= 5, "后端未同步批注数据"
 
-    # Phase 7 · 重载恢复：刷新页面 → loadNotes 拉回批注 → 画布重建图元
+    # Phase 8 · 重载恢复：刷新页面 → loadNotes 拉回批注 → 画布重建图元
     page.reload()
     page.wait_for_load_state("networkidle")
     page.wait_for_timeout(1200)
     ok = wait_for(page, f"() => window.__dslwNotes.getNotes().length === {len(backend)}")
-    print("7. restored count:", len(notes(page)))
+    print("8. restored count:", len(notes(page)))
     assert ok, "重载后批注未恢复"
     assert page.evaluate("() => document.querySelectorAll('#annotations .note').length") == len(backend), "重载后 SVG 图元缺失"
     page.screenshot(path="c_stage_restored.png", full_page=False)
 
-    # Phase 8 · 恢复现场：清空批注 → 后端为空（保持 fixture 干净）
+    # Phase 9 · 恢复现场：清空批注 → 后端为空（保持 fixture 干净）
     page.evaluate("() => window.__dslwNotes.clearAll()")
     time.sleep(1.2)
     backend = api_get_notes()
-    print("8. cleaned backend count:", len(backend))
+    print("9. cleaned backend count:", len(backend))
     assert len(backend) == 0, "清理后后端仍有批注残留"
     page.screenshot(path="c_stage_cleaned.png", full_page=False)
 

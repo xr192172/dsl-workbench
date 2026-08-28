@@ -1478,21 +1478,39 @@ button { font-family: inherit; }
 .dslw-annotations.active.is-panning { cursor: grabbing; }
 .dslw-canvas.is-annotating .dslw-canvas-world { cursor: crosshair; }
 
-.note-highlight { opacity: 0.42; mix-blend-mode: multiply; }
+.note-highlight { opacity: 0.5; mix-blend-mode: multiply; }
+.note-highlight-hatch { opacity: 0.6; mix-blend-mode: multiply; }
+.note-highlight-core { opacity: 0.3; mix-blend-mode: multiply; }
 .note-arrow { opacity: 0.92; }
+.note-oval {
+  fill: rgba(239, 68, 68, 0.06); stroke-dasharray: 7 5;
+}
 .note.is-sel .note-highlight,
-.note.is-sel .note-arrow { opacity: 1; filter: drop-shadow(0 0 3px var(--dslw-brand)); }
+.note.is-sel .note-highlight-hatch,
+.note.is-sel .note-highlight-core,
+.note.is-sel .note-arrow,
+.note.is-sel .note-oval { opacity: 1; filter: drop-shadow(0 0 3px var(--dslw-brand)); }
 .note-hit { cursor: move; }
 
 .note-fo { overflow: visible; }
 .note-fo > div { width: 100%; height: 100%; box-sizing: border-box; pointer-events: none; user-select: none; }
 .note-sticky {
-  background: #fde68a; border: 1px solid rgba(0, 0, 0, 0.12); border-radius: 4px;
-  padding: 8px 10px; font-size: 13px; line-height: 1.5; color: #4a3b00;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1); white-space: pre-wrap; word-break: break-word;
+  position: relative;
+  background: #fde68a; border: 1px solid rgba(0, 0, 0, 0.12); border-radius: 3px;
+  padding: 9px 11px; font-size: 13px; line-height: 1.5; color: #4a3b00;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 3px 10px rgba(0, 0, 0, 0.1);
+  white-space: pre-wrap; word-break: break-word;
   transition: box-shadow 0.15s;
 }
-.note.is-sel .note-sticky { box-shadow: 0 0 0 2px var(--dslw-brand), 0 2px 6px rgba(0, 0, 0, 0.12); }
+/* 便签折角：右上角小三角 */
+.note-sticky::after {
+  content: ""; position: absolute; top: 0; right: 0;
+  width: 0; height: 0;
+  border-style: solid; border-width: 0 14px 14px 0;
+  border-color: transparent rgba(0, 0, 0, 0.09) transparent transparent;
+  border-top-right-radius: 3px;
+}
+.note.is-sel .note-sticky { box-shadow: 0 0 0 2px var(--dslw-brand), 0 3px 10px rgba(0, 0, 0, 0.1); }
 .note-text {
   font-size: 14px; line-height: 1.45; font-weight: 600; white-space: pre-wrap; word-break: break-word;
   color: #1e293b; background: rgba(255, 255, 255, 0.85);
