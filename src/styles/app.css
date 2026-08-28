@@ -1568,6 +1568,18 @@ button { font-family: inherit; }
   padding: 8px 10px; font-family: var(--dslw-font-ui, system-ui); line-height: 1.45; color: var(--dslw-foreground);
   box-shadow: var(--dslw-shadow); white-space: pre-wrap; word-break: break-word;
 }
+/* 悬停提示：批注套信息（类型 + 内容摘要 + 时间） */
+.dslw-note-tip {
+  position: fixed; z-index: 1000; pointer-events: none;
+  background: rgba(17, 24, 39, 0.92); color: #fff; border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; line-height: 1.45; max-width: 280px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); backdrop-filter: blur(4px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dslw-note-tip-main { font-weight: 600; }
+.dslw-note-tip-n { opacity: 0.65; font-weight: 400; }
+.dslw-note-tip-sub { opacity: 0.88; white-space: pre-wrap; word-break: break-word; }
+.dslw-note-tip-time { opacity: 0.55; font-size: 11px; margin-top: 2px; }
 .dslw-canvas-ctrl.dslw-note-toggle.is-on {
   background: var(--dslw-brand); color: #fff; border-color: var(--dslw-brand);
 }

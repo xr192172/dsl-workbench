@@ -16,7 +16,8 @@ export type NoteType = 'highlight' | 'arrow' | 'oval' | 'sticky' | 'text';
 export interface AnnotationNote {
   id: string;
   type: NoteType;
-  points?: number[][];        // highlight 自由笔迹 / arrow 首尾点
+  groupId?: string;         // 批注套 ID：一次批注层会话（开启→关闭）内创建的图元共享一套，一套=一个批注
+  points?: number[][];        // highlight 自由笔迹 / arrow 首尾点 / oval [中心,边缘]
   x?: number; y?: number;     // sticky / text 锚点
   w?: number; h?: number;     // sticky / text 盒尺寸（世界 px）
   text?: string;
@@ -73,14 +74,23 @@ let active = false;                                   // 批注模式总开关
 let tool: NoteTool = 'select';
 let color = PALETTE[0];
 let notes: AnnotationNote[] = [];
+let currentGroupId: string | null = null;             // 进行中的批注套（开启批注层时新建，退出时结束）
 let selectedId: string | null = null;
+let selectedGroup: string | null = null;              // 当前选中批注套（null=单元素/无组）
 let editingId: string | null = null;
 let editingBox: HTMLTextAreaElement | null = null;
+let tipEl: HTMLDivElement | null = null;              // 悬停提示（跟随鼠标）
 let saveTimer: number | null = null;
 let drawing: { type: 'highlight' | 'arrow' | 'oval'; noteId: string; points: number[][] } | null = null;
-let drag: { id: string; offX: number; offY: number } | null = null;
+let drag: {
+  id: string; group: string | null;
+  offX: number; offY: number; anchorX: number; anchorY: number;
+  start: Record<string, { x?: number; y?: number; pts?: number[][] }>;
+} | null = null;
 let pan: { startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean } | null = null;
 let draft: SVGElement | null = null;
+
+const TYPE_NAME: Record<NoteType, string> = { highlight: '高亮笔', arrow: '箭头', oval: '圈注', sticky: '便签', text: '文本' };
 
 const uid = () =>
   'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -133,7 +143,7 @@ function markerDefsHtml(): string {
 }
 
 function noteSvg(n: AnnotationNote): string {
-  const sel = n.id === selectedId ? ' is-sel' : '';
+  const sel = n.id === selectedId || (!!n.groupId && n.groupId === selectedGroup) ? ' is-sel' : '';
   const c = n.color || DEFAULT_COLORS[n.type];
   if (n.type === 'highlight') {
     const d = polylineD(n.points || []);
@@ -350,7 +360,8 @@ function updateCtx() {
   if (selectedId) {
     const del = document.createElement('button');
     del.className = 'dslw-note-ctx-btn';
-    del.innerHTML = '<i data-lucide="trash-2"></i> 删除所选';
+    const gcnt = selectedGroup ? notes.filter((n) => n.groupId === selectedGroup).length : 1;
+    del.innerHTML = `<i data-lucide="trash-2"></i> ${selectedGroup ? `删除整套（${gcnt} 图元）` : '删除所选'}`;
     del.addEventListener('click', () => deleteSelected());
     ctxEl.appendChild(del);
   }
@@ -359,9 +370,10 @@ function updateCtx() {
   clear.innerHTML = '<i data-lucide="eraser"></i> 清空批注';
   clear.addEventListener('click', () => clearAll());
   ctxEl.appendChild(clear);
+  const groupIds = new Set(notes.map((n) => n.groupId || n.id));
   const count = document.createElement('span');
   count.className = 'dslw-note-count';
-  count.textContent = `${notes.length} 条批注`;
+  count.textContent = `${groupIds.size} 套批注 · ${notes.length} 图元`;
   ctxEl.appendChild(count);
   try { createIcons({ icons: lucideIcons }); } catch { /* 图标降级 */ }
 }
@@ -373,15 +385,57 @@ function updateToolbar() {
   updateCtx();
 }
 
+/* ---------------- 悬停提示（tooltip：类型 + 内容摘要 + 时间） ---------------- */
+function ensureTip(): HTMLDivElement {
+  if (!tipEl) {
+    tipEl = document.createElement('div');
+    tipEl.className = 'dslw-note-tip';
+    tipEl.hidden = true;
+    document.body.appendChild(tipEl);
+  }
+  return tipEl;
+}
+function showTip(e: MouseEvent, id: string) {
+  const n = notes.find((x) => x.id === id);
+  if (!n) return;
+  const tip = ensureTip();
+  const content = (n.type === 'sticky' || n.type === 'text') && n.text ? n.text.trim() : '';
+  const time = n.created
+    ? new Date(n.created).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : '';
+  const gid = n.groupId ?? null;
+  const gcnt = gid ? notes.filter((x) => x.groupId === gid).length : 1;
+  tip.innerHTML =
+    `<div class="dslw-note-tip-main">${TYPE_NAME[n.type]}${gcnt > 1 ? ` <span class="dslw-note-tip-n">· ${gcnt} 图元一套</span>` : ''}</div>` +
+    (content ? `<div class="dslw-note-tip-sub">${esc(content)}</div>` : '') +
+    (time ? `<div class="dslw-note-tip-time">${time}</div>` : '');
+  tip.hidden = false;
+  moveTip(e);
+}
+function moveTip(e: MouseEvent) {
+  if (!tipEl || tipEl.hidden) return;
+  const pad = 14;
+  tipEl.style.left = (e.clientX + pad) + 'px';
+  tipEl.style.top = (e.clientY + pad) + 'px';
+}
+function hideTip() {
+  if (tipEl) tipEl.hidden = true;
+}
+
 /* ---------------- 模式开关 ---------------- */
 export function setActive(on: boolean): void {
   active = on;
-  if (on && tool === 'off') tool = 'select';
+  if (on) {
+    if (tool === 'off') tool = 'select';
+    currentGroupId = uid(); // 开启批注层 = 开始新的一套
+  }
   if (!on) {
     tool = 'off';
+    currentGroupId = null;  // 退出批注层 = 结束当前套
     closeEditor();
     cancelDrawing();
     selectedId = null;
+    selectedGroup = null;
   }
   toolbarEl.hidden = !on;
   svg.classList.toggle('active', on);
@@ -389,13 +443,14 @@ export function setActive(on: boolean): void {
   host.canvas.classList.toggle('is-annotating', on);
   const toggle = host.canvas.querySelector<HTMLElement>('#note-toggle');
   toggle?.classList.toggle('is-on', on);
-  if (on) toast('批注层已开启：选择/抓手/高亮/箭头/便签/文本', 'pen-tool');
-  else toast('已退出批注层', 'x');
+  if (on) toast('批注层已开启：本会话为一套批注，画的都算这一套', 'pen-tool');
+  else toast('已退出批注层，当前套完成', 'x');
   updateToolbar();
 }
 export function setTool(t: NoteTool): void {
   if (!active && t !== 'off') return;
   tool = t;
+  hideTip();
   closeEditor();
   cancelDrawing();
   svg.dataset.tool = tool;
@@ -413,11 +468,13 @@ function cancelDrawing() {
   host.viewport.classList.remove('is-panning');
 }
 
-/* ---------------- 批注增删 ---------------- */
+/* ---------------- 批注增删（按套为单位） ---------------- */
 function deleteSelected() {
   if (!selectedId) return;
-  notes = notes.filter((n) => n.id !== selectedId);
+  if (selectedGroup) notes = notes.filter((n) => n.groupId !== selectedGroup);
+  else notes = notes.filter((n) => n.id !== selectedId);
   selectedId = null;
+  selectedGroup = null;
   renderNotes();
   updateCtx();
   scheduleSave();
@@ -425,18 +482,22 @@ function deleteSelected() {
 function clearAll() {
   notes = [];
   selectedId = null;
+  selectedGroup = null;
   renderNotes();
   updateCtx();
   scheduleSave();
 }
 function selectNote(id: string) {
   selectedId = id;
+  const n = notes.find((x) => x.id === id);
+  selectedGroup = n?.groupId ?? null;
   updateCtx();
   renderNotes();
 }
 function clearSelection() {
   if (selectedId) {
     selectedId = null;
+    selectedGroup = null;
     updateCtx();
     renderNotes();
   }
@@ -459,7 +520,14 @@ function onSvgPointerDown(e: PointerEvent) {
       const n = notes.find((x) => x.id === id)!;
       const ax = n.type === 'oval' ? (n.points?.[0]?.[0] ?? 0) : (n.x ?? 0);
       const ay = n.type === 'oval' ? (n.points?.[0]?.[1] ?? 0) : (n.y ?? 0);
-      drag = { id, offX: wpt[0] - ax, offY: wpt[1] - ay };
+      const gid = n.groupId ?? null;
+      const targets = gid ? notes.filter((x) => x.groupId === gid) : [n];
+      drag = {
+        id, group: gid, offX: wpt[0] - ax, offY: wpt[1] - ay, anchorX: ax, anchorY: ay,
+        start: Object.fromEntries(targets.map((t) => [
+          t.id, { x: t.x, y: t.y, pts: t.points ? t.points.map((p) => [p[0], p[1]]) : undefined },
+        ])),
+      };
       e.preventDefault();
       svg.setPointerCapture(e.pointerId);
     } else {
@@ -474,10 +542,12 @@ function onSvgPointerDown(e: PointerEvent) {
     const sw = tool === 'highlight' ? 12 : tool === 'arrow' ? 3 : 2.5;
     notes.push({
       id, type: tool, points: [wpt],
+      groupId: currentGroupId ?? undefined,
       color, strokeWidth: sw,
       created: new Date().toISOString(),
     });
     selectedId = id;
+    selectedGroup = currentGroupId;
     drawing = { type: tool, noteId: id, points: [wpt] };
     svg.setPointerCapture(e.pointerId);
     showDraft();
@@ -490,9 +560,11 @@ function onSvgPointerDown(e: PointerEvent) {
       id, type: tool,
       x: Math.round(wpt[0]), y: Math.round(wpt[1]),
       w: 160, h: tool === 'sticky' ? 104 : 40,
-      text: '', color, created: new Date().toISOString(),
+      text: '', groupId: currentGroupId ?? undefined,
+      color, created: new Date().toISOString(),
     });
     selectedId = id;
+    selectedGroup = currentGroupId;
     renderNotes();
     beginEdit(id);
   }
@@ -501,6 +573,7 @@ function onSvgPointerDown(e: PointerEvent) {
 function onSvgPointerMove(e: PointerEvent) {
   if (!active) return;
   if (pan) {
+    hideTip();
     const dx = e.clientX - pan.startX, dy = e.clientY - pan.startY;
     if (!pan.moved && Math.hypot(dx, dy) > 4) pan.moved = true;
     if (!pan.moved) return;
@@ -512,16 +585,18 @@ function onSvgPointerMove(e: PointerEvent) {
   }
   if (drag) {
     const wpt = toWorld(e);
-    const n = notes.find((x) => x.id === drag!.id);
-    if (n) {
-      if (n.type === 'oval' && n.points?.length) {
-        const nx = wpt[0] - drag!.offX, ny = wpt[1] - drag!.offY;
-        const dx = nx - n.points[0][0], dy = ny - n.points[0][1];
-        n.points[0] = [nx, ny];
-        n.points[1] = [n.points[1][0] + dx, n.points[1][1] + dy];
-      } else {
-        n.x = Math.round(wpt[0] - drag!.offX);
-        n.y = Math.round(wpt[1] - drag!.offY);
+    const dx = (wpt[0] - drag.offX) - drag.anchorX;
+    const dy = (wpt[1] - drag.offY) - drag.anchorY;
+    for (const [tid, s] of Object.entries(drag.start)) {
+      const t = notes.find((x) => x.id === tid);
+      if (!t) continue;
+      if (t.type === 'oval' && s.pts && s.pts.length >= 2) {
+        t.points = s.pts.map((p) => [p[0] + dx, p[1] + dy]);
+      } else if (s.x !== undefined && s.y !== undefined) {
+        t.x = Math.round(s.x + dx);
+        t.y = Math.round(s.y + dy);
+      } else if (s.pts && t.points) {
+        t.points = s.pts.map((p) => [p[0] + dx, p[1] + dy]);
       }
     }
     renderNotes();
@@ -540,7 +615,9 @@ function onSvgPointerMove(e: PointerEvent) {
       pts.push(wpt);
     }
     updateDraft();
+    return;
   }
+  moveTip(e);
 }
 
 function onSvgPointerUp() {
@@ -663,6 +740,7 @@ async function saveNotes(): Promise<void> {
 export async function loadNotes(feature: string | null): Promise<void> {
   notes = [];
   selectedId = null;
+  selectedGroup = null;
   closeEditor();
   if (feature) {
     try {
@@ -701,6 +779,17 @@ export function initAnnotations(h: AnnoHost): void {
   svg.addEventListener('pointermove', onSvgPointerMove);
   svg.addEventListener('pointerup', onSvgPointerUp);
   svg.addEventListener('pointercancel', () => cancelDrawing());
+  // 悬停提示：进入 .note 显示（类型+内容+时间），离开 .note 隐藏
+  svg.addEventListener('mouseover', (e) => {
+    if (!active) return;
+    const el = (e.target as Element).closest?.('.note') as SVGElement | null;
+    if (el) showTip(e, el.getAttribute('data-nid')!);
+  });
+  svg.addEventListener('mouseout', (e) => {
+    const from = (e.target as Element).closest?.('.note');
+    const to = (e.relatedTarget as Element | null)?.closest?.('.note');
+    if (from && from !== to) hideTip();
+  });
   svg.addEventListener('dblclick', (e) => {
     if (!active || tool !== 'select') return;
     const el = (e.target as Element).closest?.('.note') as SVGElement | null;
@@ -745,6 +834,7 @@ export function initAnnotations(h: AnnoHost): void {
     selectedId: () => selectedId,
     isActive: () => active,
     currentTool: () => tool,
+    groupCount: () => new Set(notes.map((n) => n.groupId || n.id)).size,
     setColor: (c: string) => { color = c; updateSwatches(); },
   };
 }

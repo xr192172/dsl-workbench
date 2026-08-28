@@ -67,6 +67,14 @@ with sync_playwright() as p:
     print("SVG overlay rect:", rect)
     assert rect["w"] > 100 and rect["h"] > 100, "批注覆盖层尺寸异常"
 
+    # Phase 0.5 · 清场：清空后端残留（上次崩溃可能残留旧批注）+ 重载，保证幂等
+    api_clear_notes()
+    page.reload()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1000)
+    print("0.5 cleaned residual:", len(notes(page)))
+    assert len(notes(page)) == 0, "清场后仍残留批注"
+
     # Phase 1 · 开启批注层 → 覆盖层激活 + 工具栏出现
     page.click("#note-toggle")
     page.wait_for_timeout(300)
@@ -106,9 +114,10 @@ with sync_playwright() as p:
     assert ovals and abs(ovals[0]["points"][1][0] - ovals[0]["points"][0][0]) > 8, "圈注未生成椭圆图元"
 
     # Phase 5 · 便签：点按放置 → 编辑框输入 → 失焦提交
+    # 注意：工具栏固定在画布左上角且含「删除整套」ctx，放置点需远离左侧（x > rect.w-140 区域）
     page.click('.dslw-note-tool[data-tool="sticky"]')
     page.wait_for_timeout(150)
-    page.mouse.click(rect["x"] + 140, rect["y"] + 120)
+    page.mouse.click(rect["x"] + rect["w"] - 80, rect["y"] + rect["h"] - 60)
     page.wait_for_timeout(200)
     editor = page.locator("textarea.dslw-note-editor")
     assert editor.count() > 0, "便签编辑框未出现"
@@ -118,12 +127,12 @@ with sync_playwright() as p:
     n = notes(page)
     sticky = [x for x in n if x["type"] == "sticky"]
     print("5. sticky:", [(x.get("text"), round(x.get("x", 0)), round(x.get("y", 0))) for x in sticky])
-    assert sticky and sticky[0]["text"] == "这里需要人工复核", "便签文本未提交"
+    assert any(s.get("text") == "这里需要人工复核" for s in sticky), "便签文本未提交"
 
     # Phase 6 · 文本：点按放置 → 输入 → Enter 提交
     page.click('.dslw-note-tool[data-tool="text"]')
     page.wait_for_timeout(150)
-    page.mouse.click(rect["x"] + 200, rect["y"] + 220)
+    page.mouse.click(rect["x"] + rect["w"] - 220, rect["y"] + rect["h"] - 60)
     page.wait_for_timeout(200)
     editor = page.locator("textarea.dslw-note-editor")
     assert editor.count() > 0, "文本编辑框未出现"
@@ -133,7 +142,29 @@ with sync_playwright() as p:
     n = notes(page)
     txt = [x for x in n if x["type"] == "text"]
     print("6. text:", [(x.get("text"), round(x.get("w", 0))) for x in txt])
-    assert txt and txt[0]["text"] == "TODO: 补充边界", "文本未提交"
+    assert any(t.get("text") == "TODO: 补充边界" for t in txt), "文本未提交"
+
+    # Phase 6.5 · 批注套：同一会话（开→关一次批注层）内所有图元共享同一 groupId，一套=一个批注
+    n = notes(page)
+    gids = set(x.get("groupId") for x in n)
+    print("6.5 groupIds:", gids, "| groupCount:", page.evaluate("() => window.__dslwNotes.groupCount()"))
+    assert len(gids) == 1 and None not in gids, "同一会话批注应共享同一 groupId（一套=一个批注）"
+    assert page.evaluate("() => window.__dslwNotes.groupCount()") == 1, "套计数应为 1"
+
+    # Phase 6.6 · 悬停提示：悬停便签 → tooltip 显示 类型 + 内容 + 时间
+    page.hover('#annotations [data-type="sticky"]')
+    page.wait_for_timeout(250)
+    tip = page.locator(".dslw-note-tip")
+    print("6.6 tooltip visible:", tip.is_visible())
+    assert tip.is_visible(), "悬停未显示 tooltip"
+    tiptext = tip.text_content()
+    print("6.6 tooltip text:", tiptext)
+    assert "便签" in tiptext, "tooltip 缺类型名"
+    assert "这里需要人工复核" in tiptext, "tooltip 缺内容摘要"
+    page.mouse.move(8, 8)  # 移开 → tooltip 隐藏
+    page.wait_for_timeout(150)
+    print("6.6 tooltip hidden:", tip.is_visible() is False)
+    assert not tip.is_visible(), "移开后 tooltip 未隐藏"
     page.screenshot(path="c_stage_created.png", full_page=False)
 
     # Phase 7 · 持久化：防抖写后端 → GET 校验计数
@@ -142,6 +173,9 @@ with sync_playwright() as p:
     backend = api_get_notes()
     print("7. backend notes count:", len(backend), "| frontend:", len(notes(page)))
     assert len(backend) == len(notes(page)) and len(backend) >= 5, "后端未同步批注数据"
+    b_gids = set(x.get("groupId") for x in backend)
+    print("7. backend groupIds:", b_gids)
+    assert len(b_gids) == 1 and None not in b_gids, "后端持久化丢失套归属"
 
     # Phase 8 · 重载恢复：刷新页面 → loadNotes 拉回批注 → 画布重建图元
     page.reload()
@@ -151,6 +185,9 @@ with sync_playwright() as p:
     print("8. restored count:", len(notes(page)))
     assert ok, "重载后批注未恢复"
     assert page.evaluate("() => document.querySelectorAll('#annotations .note').length") == len(backend), "重载后 SVG 图元缺失"
+    r_gids = set(x.get("groupId") for x in notes(page))
+    print("8. restored groupIds:", r_gids)
+    assert len(r_gids) == 1 and None not in r_gids, "重载后套归属丢失"
     page.screenshot(path="c_stage_restored.png", full_page=False)
 
     # Phase 9 · 恢复现场：清空批注 → 后端为空（保持 fixture 干净）
