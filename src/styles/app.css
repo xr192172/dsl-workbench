@@ -1275,3 +1275,54 @@ button { font-family: inherit; }
 .dslw-sv-sync[data-kind="probe-run"] { border-left: 3px solid var(--dslw-info); }
 .dslw-sv-sync[data-kind="probe-remove"] { border-left: 3px solid var(--dslw-success); }
 .dslw-sv-sync[data-kind="probe-residual"] { border-left: 3px solid var(--dslw-destructive); }
+
+/* ================= 阶段 B · P0 浏览器实时 DSL 校验 =================
+   DSL 变化(加载/切换数据源)时当场校验，错误节点/边画布标红。 */
+
+/* 校验横幅：canvas 顶部一条，bad=红(有问题) / ok=绿(通过) */
+.dslw-val-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 12; display: flex; align-items: center; gap: 8px;
+  max-width: min(720px, 86%); padding: 7px 14px; border-radius: 999px;
+  font-size: 12px; font-weight: 500; line-height: 1.4;
+  box-shadow: var(--dslw-shadow); backdrop-filter: blur(6px);
+  border: 1px solid var(--dslw-border);
+}
+.dslw-val-banner svg { width: 15px; height: 15px; flex-shrink: 0; }
+.dslw-val-banner b { font-weight: 700; }
+.dslw-val-banner.ok {
+  background: rgba(240, 253, 244, 0.92); color: var(--dslw-success-text, #15803d);
+  border-color: var(--dslw-success-border, #bbf7d0);
+}
+.dslw-val-banner.bad {
+  background: rgba(254, 242, 242, 0.94); color: var(--dslw-danger-text, #b91c1c);
+  border-color: var(--dslw-danger-border, #fecaca);
+}
+
+/* 校验命中的节点：红框 + 红晕，一眼可见 */
+.dslw-node.dslw-node-invalid {
+  border-color: var(--dslw-destructive);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18), var(--dslw-shadow-sm);
+}
+.dslw-node.dslw-node-invalid:hover { border-color: var(--dslw-destructive); }
+
+/* 节点右上角错误数角标（红色） */
+.dslw-node-valbadge {
+  position: absolute; top: 8px; right: 8px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  background: var(--dslw-destructive); color: #fff;
+  box-shadow: 0 1px 5px rgba(220, 38, 38, 0.5);
+  font-family: var(--dslw-font-mono); cursor: default;
+}
+.dslw-node-valbadge svg { width: 10px; height: 10px; }
+
+/* 校验命中的边：红色虚线 + 红色箭头，警示悬空引用 */
+.dslw-connections path.flow-reveal-invalid {
+  stroke: var(--dslw-destructive);
+  stroke-dasharray: 6 4;
+  stroke-width: 2.2;
+  animation: dslw-val-edge-blink 1.3s ease-in-out infinite;
+}
+@keyframes dslw-val-edge-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+

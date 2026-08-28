@@ -10,6 +10,7 @@ import type { Probe } from './probe';
 import { isResidual, RESIDUAL_THRESHOLD } from './probe';
 import type { ContractEntry } from './contract';
 import { diffContract } from './contract';
+import type { DSLValidation } from './validation';
 
 export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe' | 'contract';
 
@@ -42,6 +43,7 @@ export interface SubViewContext {
   log: SyncEntry[];
   probes: Probe[];       // 卡片局部埋点台账
   contract: ContractEntry[];  // 运行时契约台账（静态基线 + 探针观测回写）
+  validation?: DSLValidation | null;  // 阶段 B · P0：DSL 校验结果（问题清单置顶 schema 错误）
 }
 
 /* ================= 工具 ================= */
@@ -71,8 +73,19 @@ export function countNodes(root: IRView): number {
 
 /* ================= 问题清单 ================= */
 interface AggIssue { tag: string; tagCls: string; title: string; desc: string; node?: string; severe: boolean }
-function collectIssues(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = []): AggIssue[] {
+function collectIssues(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = [], validation?: DSLValidation | null): AggIssue[] {
   const out: AggIssue[] = [];
+  // 最顶置：阶段 B · P0 浏览器 DSL 校验（schema / 语义锚定 / reasoning）。DSL 本身不干净，
+  // 是一切结构问题的源头，必须第一个被看见。画布已当场标红对应节点/边。
+  (validation?.issues || []).forEach((i) => {
+    const target = i.nodeId ? (i.edgeId ? `边 ${i.edgeId}（节点 ${i.nodeId}）` : `节点 ${i.nodeId}`) : (i.edgeId ? `边 ${i.edgeId}` : '');
+    out.push({
+      tag: 'DSL 校验', tagCls: 'dslw-badge-danger', severe: true,
+      node: target || undefined,
+      title: i.msg,
+      desc: `${i.keyword ? `锚点：${i.keyword} · ` : ''}来自原始 DSL 的 schema / 语义校验，画布已标红${target ? `「${target}」` : '相关元素'}。修复 DSL 后即自动消隐。`,
+    });
+  });
   // 顶置：运行时疑似 bug（异常哨兵）。探针从契约观测到 unexpected，就要第一时间被看见且标红
   contract.forEach((c) => {
     const bugs = c.events.filter((e) => e.severity === 'unexpected');
@@ -107,8 +120,8 @@ function collectIssues(root: IRView, probes: Probe[] = [], contract: ContractEnt
   }));
   return out;
 }
-export function issuesCount(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = []): number {
-  return collectIssues(root, probes, contract).length;
+export function issuesCount(root: IRView, probes: Probe[] = [], contract: ContractEntry[] = [], validation?: DSLValidation | null): number {
+  return collectIssues(root, probes, contract, validation).length;
 }
 
 /* ================= 版本历史 ================= */
@@ -310,7 +323,7 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
   let body = '';
   if (tab === 'history') body = historyHtmlAll(ctx);
   else if (tab === 'issues') {
-    const list = collectIssues(ctx.view, ctx.probes, ctx.contract);
+    const list = collectIssues(ctx.view, ctx.probes, ctx.contract, ctx.validation);
     body = list.length
       ? `<div class="dslw-sv-count">共 <b>${list.length}</b> 项待处理</div>` + list.map((i) => `
         <div class="dslw-sv-issue ${i.severe ? 'severe' : ''}">

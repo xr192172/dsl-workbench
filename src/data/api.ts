@@ -70,7 +70,10 @@ export async function resolveLiveSource(): Promise<LiveResolve | null> {
     const project = normalizeProject(raw as any) as IRProject;
     const meta = await getFeatureMeta(top.feature);
     return {
-      source: { id: 'live:' + top.feature, label: `真实 · ${top.title || top.feature}`, project, isReal: true },
+      source: {
+        id: 'live:' + top.feature, label: `真实 · ${top.title || top.feature}`, project, isReal: true,
+        rawDsl: raw, // 阶段 B · P0：实时数据源也要携带原始 DSL，加载时当场校验
+      },
       projectDir: meta?.source_root || null,
     };
   } catch {

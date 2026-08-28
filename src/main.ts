@@ -24,6 +24,8 @@ import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
 import { buildContract, applyProbeObservation } from './contract';
 import type { ContractEntry, ContractEvent } from './contract';
+import { validateDSL } from './validation';
+import type { DSLValidation } from './validation';
 
 /* ================= 工具 ================= */
 function el<T extends HTMLElement = HTMLElement>(html: string): T {
@@ -62,6 +64,9 @@ const state = {
   pos: new Map<string, { x: number; y: number }>(),
   heights: new Map<string, number>(),
   project: sources[0].project,
+  // 阶段 B · P0 浏览器实时校验：当前数据源的原始 DSL + 校验结果（画布据此标红）
+  rawDsl: undefined as unknown | undefined,
+  validation: null as DSLValidation | null,
   // 侧栏子视图：当前激活 tab（sandbox=沙盘；其余=true 渲染子视图）
   svTab: 'sandbox' as SubViewTab,
   // 版本栈 + 同步日志（子视图的真实数据源，事件驱动累积）
@@ -146,7 +151,9 @@ function renderConnections() {
       const isIn = e.to === state.selectedId;    // 来源（实线高亮）
       const isOut = e.from === state.selectedId; // 去向（虚线淡显）
       if (!isIn && !isOut) return;
-      paths += `<path class="flow-reveal ${isIn ? 'in' : 'out'}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
+      // 阶段 B · P0：DSL 校验命中的边（悬空 from/to）用红色虚线警示
+      const valErr = state.validation?.edgeErrs.get(e.id);
+      paths += `<path class="flow-reveal ${isIn ? 'in' : 'out'}${valErr ? ' flow-reveal-invalid' : ''}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
     });
   }
   connectionsSvg.innerHTML = defs + paths;
@@ -300,6 +307,7 @@ function subviewCtx(): SubViewContext {
     log: state.log,
     probes: state.probes,
     contract: state.contract,
+    validation: state.validation,
   };
 }
 function overrideChanges(): string[] {
@@ -355,7 +363,7 @@ function renderSubviewInto() {
   });
 }
 function updateSideBadges() {
-  const count = issuesCount(state.project.root, state.probes, state.contract);
+  const count = issuesCount(state.project.root, state.probes, state.contract, state.validation);
   const countEl = $('#side-issue-count');
   if (countEl) countEl.textContent = String(count);
   const verEl = $('.dslw-nav-item[data-nav="history"] .dslw-nav-badge-num');
@@ -645,6 +653,11 @@ function runContractDiff() {
 /* ================= 沙盘节点 ================= */
 function nodeHtml(n: IRNode): string {
   const sel = n.id === state.selectedId ? 'selected' : '';
+  // 阶段 B · P0：DSL 校验命中的节点当场标红（schema 错误 / 悬空引用 / 锚定断裂）
+  const valErrs = state.validation?.nodeErrs.get(n.id) || [];
+  const valBadge = valErrs.length
+    ? `<span class="dslw-node-valbadge" title="${esc(valErrs.map((e) => e.msg).join('\n'))}"><i data-lucide="alert-triangle"></i>${valErrs.length}</span>`
+    : '';
   const drill = n.children
     ? `<button class="dslw-node-drill" data-drill="${n.id}" title="展开子图">${n.children.nodes.length} 项<i data-lucide="chevron-right"></i></button>`
     : `<span class="dslw-node-footer-plain">${n.statusText}</span>`;
@@ -671,8 +684,9 @@ function nodeHtml(n: IRNode): string {
     ? `<div class="dslw-node-shapes">${sh.in ? `<span class="dslw-node-shape in" title="输入形状"><i data-lucide="arrow-down-right"></i>${esc(sh.in)}</span>` : ''}${sh.out ? `<span class="dslw-node-shape out" title="输出形状"><i data-lucide="arrow-up-right"></i>${esc(sh.out)}</span>` : ''}</div>`
     : '';
   // ② 局部埋点：有探针的卡显示被动徽标；选中卡显示可操作的 埋/拔 动作（卡片选点埋点）
+  //    节点有 DSL 校验错误时隐藏探针徽标 —— 两个角标同角落，校验错误更紧急
   const probe = probeOf(n.id);
-  const probeBadge = probe
+  const probeBadge = probe && !valErrs.length
     ? `<span class="dslw-node-probe-badge ${probe.runs >= RESIDUAL_THRESHOLD ? 'residual' : ''}" title="${probe.runs >= RESIDUAL_THRESHOLD ? '残留探针：已超阈值未拔除，疑忘拔' : `已观测 ${probe.runs} 次`}"><i data-lucide="${probe.runs >= RESIDUAL_THRESHOLD ? 'alert-triangle' : 'eye'}"></i>${probe.runs} 次</span>`
     : '';
   const probeAction = n.id === state.selectedId
@@ -693,10 +707,11 @@ function nodeHtml(n: IRNode): string {
         ${ce.events.some((e) => e.outcome !== 'ok') ? `<span class="bug">轨迹异常</span>` : ''}
       </div>`
     : '';
-  return `<div class="dslw-node ${sel}" data-id="${n.id}"${style}>
+  return `<div class="dslw-node ${sel}${valErrs.length ? ' dslw-node-invalid' : ''}" data-id="${n.id}"${style}>
     ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
+    ${valBadge}
     ${bugBadge}
     ${probeBadge}
     <div class="dslw-node-status"><span class="dslw-status-dot ${statusKindOf[n.status]}"></span><span class="dslw-status-text ${statusKindOf[n.status]}${n.status === 'focus' ? ' focus-text' : ''}">${n.statusText}</span></div>
@@ -1100,7 +1115,8 @@ function jumpToNode(nodeId: string, nodeLabel?: string) {
   applyViewMode('detail');
   toast(`已定位到变化的卡：${nodeLabel || findNodeById(nodeId)?.label || nodeId}`, 'locate-fixed');
 }
-function loadProject(p: IRProject, fromCrumbsReset = false) {
+function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown) {
+  if (rawDsl !== undefined) state.rawDsl = rawDsl;
   state.project = p;
   // 语义来源覆盖是当前视图的临时编辑，切换数据源即作废
   state.sourceOverrides = new Map();
@@ -1112,8 +1128,11 @@ function loadProject(p: IRProject, fromCrumbsReset = false) {
   state.pos = new Map(p.root.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   seedAutoProbes(); // LLM 自动埋点：运行轨迹含 unexpected 的卡默认挂探针
   state.contract = buildContract(p.root); // 运行时契约台帐：重建静态基线（不写回原始 DSL）
+  // 阶段 B · P0：对当前原始 DSL 当场校验，画布据此标红节点/边
+  state.validation = state.rawDsl !== undefined ? validateDSL(state.rawDsl) : null;
   renderAll();
   applyViewMode('global');
+  renderValidationBanner();
   $(`.dslw-project-name`)!.textContent = p.title;
   updateSideBadges();
   if (!fromCrumbsReset) {
@@ -1447,6 +1466,25 @@ function renderAll() {
   else panel.classList.contains('is-open') && renderPanel();
   refreshRegistry(false);
 }
+
+/* ================= 阶段 B · P0 浏览器实时校验横幅 =================
+   DSL 校验结果的一行摘要（schema + 语义锚定）。错误节点/边已在画布当场标红。 */
+function renderValidationBanner() {
+  const banner = $('#val-banner');
+  if (!banner) return;
+  const v = state.validation;
+  if (!v) { banner.hidden = true; banner.innerHTML = ''; return; }
+  if (v.valid) {
+    banner.hidden = false;
+    banner.className = 'dslw-val-banner ok';
+    banner.innerHTML = `<i data-lucide="shield-check"></i><span>DSL 校验通过 · schema + 语义锚定全部干净</span>`;
+  } else {
+    banner.hidden = false;
+    banner.className = 'dslw-val-banner bad';
+    banner.innerHTML = `<i data-lucide="alert-triangle"></i><span>DSL 校验发现 <b>${v.issues.length}</b> 处问题（schema / 悬空引用 / 锚定）—— 已标红画布 <b>${v.nodeErrs.size}</b> 节点 / <b>${v.edgeErrs.size}</b> 边</span>`;
+  }
+  icons();
+}
 // 布局模板依赖"真实渲染尺寸"（尤其行/环间距）。首遍 ensureLayout 时 state.heights 尚未测量，
 // cardH 会回退到 DSL 声明的 n.h——那常常虚高几千 px，把行距/环距撑出大片空洞。
 // 因此在 renderNodes 测量出真实高度后，用实测值重排一次，得到紧凑规整的最终坐标。
@@ -1709,7 +1747,7 @@ function bindStatic() {
   sources.forEach((s) => sel.add(new Option(s.label, s.id)));
   sel.addEventListener('change', () => {
     const src = sources.find((s) => s.id === sel.value);
-    if (src) loadProject(src.project);
+    if (src) loadProject(src.project, false, src.rawDsl);
   });
 }
 
@@ -1867,11 +1905,11 @@ async function init() {
   if (live) {
     currentProjectDir = live.projectDir;
     currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
-    loadProject(live.source.project, true);
+    loadProject(live.source.project, true, live.source.rawDsl);
     toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
     (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
   } else {
-    loadProject(sources[0].project, true);
+    loadProject(sources[0].project, true, sources[0].rawDsl);
     toast('未连接 design-canvas API，已用本地快照', 'info');
     (window as any).__dslwLive = { connected: false };
   }
@@ -1901,6 +1939,37 @@ async function init() {
     } as Probe, c.input, c.output,
       { outcome: 'error', errorCode: 'E_DEMO', label: '注入演示疑似bug', severity: 'unexpected' });
     renderAll();
+    return true;
+  },
+};
+// 阶段 B · P0 自测钩子：注入一份坏 DSL 重载，观察画布当场标红 + 校验横幅。
+// 供验证脚本：__dslwValidation.broken() / .restore()
+(window as any).__dslwValidation = {
+  state,
+  validateDSL,
+  loadProject,
+  _saved: null as unknown | null,
+  broken(): boolean {
+    if (state.rawDsl === undefined) return false;
+    const bad = JSON.parse(JSON.stringify(state.rawDsl));
+    // 只挑「当前顶层视图可见」的节点来破坏，保证画布当场能看见标红
+    const topIds = new Set(state.project.root.nodes.map((n: IRNode) => n.id));
+    const targets = (bad.geometry?.nodes || []).filter((n: any) => topIds.has(n.id));
+    // schema 违规：把首节点 x 改成字符串；语义违规：次节点 id 与首节点重复 + 加一条悬空边
+    if (targets.length) {
+      targets[0].x = 'not-a-number';
+      if (targets[1]) targets[1].id = targets[0].id;
+    }
+    bad.geometry.edges = bad.geometry.edges || [];
+    bad.geometry.edges.push({ id: 'bad_edge', from: 'ghost-node', to: targets[0]?.id || 'n0', label: 'flow' });
+    this._saved = state.rawDsl;
+    loadProject(state.project, false, bad);
+    return true;
+  },
+  restore(): boolean {
+    if (this._saved === null) return false;
+    loadProject(state.project, false, this._saved);
+    this._saved = null;
     return true;
   },
 };
