@@ -1634,7 +1634,16 @@ button { font-family: inherit; }
 }
 .dslw-note-ctx-btn:hover { background: var(--dslw-border); }
 .dslw-note-ctx-btn svg { width: 12px; height: 12px; }
+.dslw-note-ctx-btn.is-done {
+  border-color: #10b981; color: #10b981; background: rgba(16, 185, 129, 0.08);
+}
+.dslw-note-ctx-btn.is-rejected {
+  border-color: #94a3b8; color: #64748b; background: rgba(148, 163, 184, 0.1);
+}
 .dslw-note-count { font-size: 11px; color: var(--dslw-muted-foreground); margin-left: 2px; }
+/* 状态徽标（done/rejected 角标）加粗描边，避免与画布节点重叠时看不清 */
+.note-status { pointer-events: none; }
+.note-status circle { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25)); }
 
 .dslw-note-editor {
   position: absolute; z-index: 45; resize: none; outline: none;

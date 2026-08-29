@@ -27,6 +27,8 @@ export interface AnnotationNote {
   color?: string;
   strokeWidth?: number;
   created?: string;
+  /** 批注处理状态：open=待处理（默认）/ done=已处理 / rejected=已驳回。一套批注共享一套状态 */
+  status?: 'open' | 'done' | 'rejected';
 }
 
 export type NoteTool = 'off' | 'select' | 'hand' | 'highlight' | 'arrow' | 'oval' | 'sticky' | 'text';
@@ -127,6 +129,29 @@ function polylineD(pts: number[][]): string {
   return 'M' + pts.map((p) => `${p[0]},${p[1]}`).join(' L');
 }
 
+/* ---------------- 批注状态（open/done/rejected） ---------------- */
+const STATUS_META: Record<string, { label: string; glyph: string; color: string }> = {
+  open: { label: '待处理', glyph: '', color: '' },
+  done: { label: '已处理', glyph: '✓', color: '#10b981' },
+  rejected: { label: '已驳回', glyph: '✕', color: '#94a3b8' },
+};
+function statusOf(n: AnnotationNote | undefined): 'open' | 'done' | 'rejected' {
+  return n?.status ?? 'open';
+}
+/** 状态徽标 SVG：非 open 时在批注角落画圆形角标（✓已处理 / ✕已驳回）。位置：sticky/text 用盒右上角，其余用起点旁 */
+function statusBadgeSvg(n: AnnotationNote): string {
+  const m = STATUS_META[statusOf(n)];
+  if (!m.glyph) return '';
+  const box = n.type === 'sticky' || n.type === 'text';
+  const [bx, by] = box ? [(n.x ?? 0) + (n.w ?? 160), n.y ?? 0] : [n.points?.[0]?.[0] ?? n.x ?? 0, n.points?.[0]?.[1] ?? n.y ?? 0];
+  const x = box ? bx - 12 : bx + 8;
+  const y = box ? by + 8 : by - 8;
+  return `<g class="note-status" data-status="${statusOf(n)}">` +
+    `<circle cx="${x}" cy="${y}" r="11" fill="${m.color}" stroke="#ffffff" stroke-width="2.5"/>` +
+    `<text x="${x}" y="${y + 4}" text-anchor="middle" dominant-baseline="middle" font-size="13" font-weight="700" fill="#ffffff">${m.glyph}</text>` +
+    `</g>`;
+}
+
 /* ---------------- 渲染 ---------------- */
 function markerDefsHtml(): string {
   const cols = new Set<string>([
@@ -165,6 +190,7 @@ function noteSvg(n: AnnotationNote): string {
       `<path class="note-highlight" d="${d}" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
       `<path class="note-highlight-hatch" d="${d}" stroke="url(#note-hatch-${safeId(c)})" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
       `<path class="note-highlight-core" d="${d}" stroke="${core}" stroke-width="${Math.max(2.5, sw * 0.42)}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+      statusBadgeSvg(n) +
       `</g>`;
   }
   if (n.type === 'arrow') {
@@ -177,6 +203,7 @@ function noteSvg(n: AnnotationNote): string {
     return `<g class="note${sel}" data-nid="${n.id}" data-type="arrow">` +
       `<path class="note-hit" d="${d}" stroke="transparent" stroke-width="${sw + 12}" fill="none"/>` +
       `<path class="note-arrow" d="${d}" stroke="${c}" stroke-width="${sw}" marker-end="url(#note-arrowhead-${safeId(c)})" fill="none" stroke-linecap="round"/>` +
+      statusBadgeSvg(n) +
       `</g>`;
   }
   if (n.type === 'oval') {
@@ -189,6 +216,7 @@ function noteSvg(n: AnnotationNote): string {
     return `<g class="note${sel}" data-nid="${n.id}" data-type="oval">` +
       `<ellipse class="note-hit" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" stroke="transparent" stroke-width="16" fill="none"/>` +
       `<ellipse class="note-oval" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" stroke="${c}" stroke-width="${n.strokeWidth ?? 2.5}"/>` +
+      statusBadgeSvg(n) +
       `</g>`;
   }
   if (n.type === 'sticky') {
@@ -198,13 +226,13 @@ function noteSvg(n: AnnotationNote): string {
     return `<g class="note${sel}" data-nid="${n.id}" data-type="sticky" transform="rotate(${rot} ${cx} ${cy})">` +
       `<foreignObject class="note-fo" x="${n.x ?? 0}" y="${n.y ?? 0}" width="${n.w ?? 160}" height="${n.h ?? 104}">` +
       `<div class="note-sticky" style="background:${c};">${esc(n.text ?? '')}</div>` +
-      `</foreignObject></g>`;
+      `</foreignObject>${statusBadgeSvg(n)}</g>`;
   }
   // text：深墨文字 + 所选颜色作左侧色条点缀（任意调色板颜色下都保证可读）
   return `<g class="note${sel}" data-nid="${n.id}" data-type="text">` +
     `<foreignObject class="note-fo" x="${n.x ?? 0}" y="${n.y ?? 0}" width="${n.w ?? 160}" height="${n.h ?? 40}">` +
     `<div class="note-text" style="border-left-color:${c};">${esc(n.text ?? '')}</div>` +
-    `</foreignObject></g>`;
+    `</foreignObject>${statusBadgeSvg(n)}</g>`;
 }
 
 function renderNotes() {
@@ -382,6 +410,15 @@ function updateCtx() {
     del.innerHTML = `<i data-lucide="trash-2"></i> ${selectedGroup ? `删除整套（${gcnt} 图元）` : '删除所选'}`;
     del.addEventListener('click', () => deleteSelected());
     ctxEl.appendChild(del);
+    // 状态：展示当前 + 一键流转 open → done → rejected → open
+    const cur = statusOf(sel);
+    const next: 'open' | 'done' | 'rejected' = cur === 'open' ? 'done' : cur === 'done' ? 'rejected' : 'open';
+    const stBtn = document.createElement('button');
+    stBtn.className = 'dslw-note-ctx-btn' + (cur !== 'open' ? ' is-done' : '');
+    stBtn.innerHTML = `<i data-lucide="${cur === 'done' ? 'badge-check' : cur === 'rejected' ? 'x-circle' : 'circle'}"></i> ` +
+      `状态：${STATUS_META[cur].label} → 标为${STATUS_META[next].label}`;
+    stBtn.addEventListener('click', () => markStatusSelected(next));
+    ctxEl.appendChild(stBtn);
   }
   const clear = document.createElement('button');
   clear.className = 'dslw-note-ctx-btn';
@@ -423,8 +460,11 @@ function showTip(e: MouseEvent, id: string) {
     : '';
   const gid = n.groupId ?? null;
   const gcnt = gid ? notes.filter((x) => x.groupId === gid).length : 1;
+  const st = STATUS_META[statusOf(n)];
   tip.innerHTML =
-    `<div class="dslw-note-tip-main">${TYPE_NAME[n.type]}${gcnt > 1 ? ` <span class="dslw-note-tip-n">· ${gcnt} 图元一套</span>` : ''}</div>` +
+    `<div class="dslw-note-tip-main">${TYPE_NAME[n.type]}${gcnt > 1 ? ` <span class="dslw-note-tip-n">· ${gcnt} 图元一套</span>` : ''}` +
+    (st.glyph ? ` <span class="dslw-note-tip-st" style="color:${st.color}">${st.glyph} ${st.label}</span>` : '') +
+    `</div>` +
     (content ? `<div class="dslw-note-tip-sub">${esc(content)}</div>` : '') +
     (time ? `<div class="dslw-note-tip-time">${time}</div>` : '');
   tip.hidden = false;
@@ -494,6 +534,19 @@ function deleteSelected() {
   else notes = notes.filter((n) => n.id !== selectedId);
   selectedId = null;
   selectedGroup = null;
+  renderNotes();
+  updateCtx();
+  scheduleSave();
+}
+/** 标记所选批注（套）的处理状态：一套共享一个状态（所有同套图元同步更新） */
+function markStatusSelected(status: 'open' | 'done' | 'rejected') {
+  if (!selectedId) return;
+  if (selectedGroup) {
+    for (const n of notes) if (n.groupId === selectedGroup) n.status = status;
+  } else {
+    const n = notes.find((x) => x.id === selectedId);
+    if (n) n.status = status;
+  }
   renderNotes();
   updateCtx();
   scheduleSave();
@@ -1039,5 +1092,11 @@ export function initAnnotations(h: AnnoHost): void {
     groupCount: () => new Set(notes.map((n) => n.groupId || n.id)).size,
     setColor: (c: string) => { color = c; updateSwatches(); },
     reflowAnchored,
+    markStatus: (id: string, status: 'open' | 'done' | 'rejected') => {
+      selectedId = id;
+      const n = notes.find((x) => x.id === id);
+      selectedGroup = n?.groupId ?? null;
+      markStatusSelected(status);
+    },
   };
 }
