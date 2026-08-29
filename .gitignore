@@ -4,6 +4,3 @@ dist/
 scripts/*.png
 scripts/shots/
 .DS_Store
-
-# 内部 agent-shell 上下文传送带 DSL（含内部架构信息，不入公开仓库；本地保留供默认数据源运行）
-src/data/raw/conveyor.json

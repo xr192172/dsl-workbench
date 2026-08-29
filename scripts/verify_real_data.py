@@ -10,7 +10,7 @@ with sync_playwright() as p:
     pg.wait_for_load_state("networkidle")
     pg.wait_for_timeout(600)
 
-    # 1) 默认数据源应是真实 conveyor
+    # 1) 默认数据源应是后端实时数据（四层导航/真实 DSL）
     val = pg.evaluate("() => document.querySelector('#ds-switch').value")
     label = pg.evaluate("() => document.querySelector('#ds-switch option:checked').innerText")
     print("1. 默认数据源 value:", val, "| label:", label)

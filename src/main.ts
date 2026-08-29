@@ -48,6 +48,12 @@ function esc(s: unknown): string {
 }
 
 /* ================= 全局状态 ================= */
+// 后端不可达时的空项目占位 —— 前端已不内置任何本地 DSL 快照（Agent-shell 上下文传送带 conveyor 已下掉），
+// 画布数据完全依赖后端实时供应，无后端时渲染此空态。
+const EMPTY_PROJECT: IRProject = {
+  id: 'empty', title: '未连接 design-canvas', status: 'idle', datasource: 'none',
+  root: { id: 'empty-root', label: '未连接 design-canvas', width: 1200, height: 800, layout: 'grid', nodes: [], edges: [] },
+};
 const state = {
   zoom: 1,
   panX: 0,
@@ -66,7 +72,7 @@ const state = {
   srcEditNode: '',
   pos: new Map<string, { x: number; y: number }>(),
   heights: new Map<string, number>(),
-  project: sources[0].project,
+  project: EMPTY_PROJECT,
   // 阶段 B · P0 浏览器实时校验：当前数据源的原始 DSL + 校验结果（画布据此标红）
   rawDsl: undefined as unknown | undefined,
   validation: null as DSLValidation | null,
@@ -580,7 +586,7 @@ function renderProjectStatus() {
   const live = (window as any).__dslwLive as { connected?: boolean; feature?: string } | undefined;
   el.textContent = live?.connected
     ? `已连接 design-canvas${live.feature ? ` · ${live.feature}` : ''}`
-    : '离线本地快照 · 未连接后端';
+    : '离线 · 未连接后端';
 }
 
 /* ================= 卡片局部埋点（运行时局部探针） ================= */
@@ -2359,13 +2365,23 @@ async function init() {
         loadProject(navSource.project, true, navSource.rawDsl, true);
         toast(`已加载四层导航 · ${navSource.label}`, 'compass');
         (window as any).__dslwLive = { connected: true, source: navSource.id, feature: currentFeature, projectDir: currentProjectDir };
-        // 把导航源也挂进「数据源」下拉，之后仍可切回真实 DSL / 骨架
+        // 把导航源也挂进「数据源」下拉，之后仍可切回后端实时真实 DSL
         const sel = $('#ds-switch') as HTMLSelectElement;
         sel.add(new Option(navSource.label, navSource.id));
         sel.value = navSource.id;
         // 关键：必须同时挂进 sources 数组 —— 切换处理器是 sources.find(id) 查找的，
         // 只加下拉 option 不加数组，切到四层导航时会找不到源而静默无响应。
         sources.push(navSource);
+        // 后端实时「真实 DSL」（含完整 flow/数据名注册表）也挂进下拉 —— 原 conveyor 已下掉，
+        // 来源接线 / 探针 / 运行时契约等依赖 flow 的功能都由它承载；默认仍停在四层导航，
+        // 用户可在「真实 DSL ↔ 四层导航」间切换。
+        try {
+          const live = await resolveLiveSource();
+          if (live && !sources.some((s) => s.id === live.source.id)) {
+            sel.add(new Option(live.source.label, live.source.id));
+            sources.push(live.source);
+          }
+        } catch { /* 忽略：四层导航已可用 */ }
       }
     }
   } catch { /* 后端不可达：忽略，走实时/本地回退 */ }
@@ -2378,8 +2394,9 @@ async function init() {
       toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
       (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
     } else {
-      loadProject(sources[0].project, true, sources[0].rawDsl, true);
-      toast('未连接 design-canvas API，已用本地快照', 'info');
+      // 前端已不内置本地 DSL 快照（Agent-shell 上下文传送带已下掉）：无后端时渲染空态，不假装有本地数据
+      loadProject(EMPTY_PROJECT, true, undefined, true);
+      toast('未连接 design-canvas API，无法加载数据', 'error');
       (window as any).__dslwLive = { connected: false };
     }
   }

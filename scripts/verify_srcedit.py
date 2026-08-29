@@ -11,9 +11,20 @@ with sync_playwright() as p:
     pg.wait_for_load_state("networkidle")
     pg.wait_for_timeout(400)
 
-    # 切到真实 conveyor 数据（有 flow 才有候选）
-    pg.select_option("#ds-switch", "conveyor")
-    pg.wait_for_timeout(400)
+    # 切到后端实时「真实 DSL」数据源（含 flow 才有候选）—— 原 conveyor 已下掉
+    pg.evaluate("""
+      () => {
+        const sel = document.querySelector('#ds-switch');
+        for (let i = 0; i < sel.options.length; i++) {
+          if (sel.options[i].text.includes('真实')) {
+            sel.value = sel.options[i].value;
+            sel.dispatchEvent(new Event('change'));
+            break;
+          }
+        }
+      }
+    """)
+    pg.wait_for_timeout(500)
 
     # 找一个带「来源」chip 的节点
     chip = pg.locator(".dslw-node-con").first

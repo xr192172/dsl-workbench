@@ -10,7 +10,7 @@ import type {
   IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus, IRNodeRuntime, RuntimeTraceStep,
 } from '../ir/types';
 
-/* —— 原始 DSL 的宽松类型（以 conveyor.json 为准）—— */
+/* —— 原始 DSL 的宽松类型（以 design-canvas DSL 为准）—— */
 interface RawNode {
   id: string; label?: string; x?: number; y?: number; width?: number; height?: number;
   type?: string; description?: string; layer?: string; host?: string;
