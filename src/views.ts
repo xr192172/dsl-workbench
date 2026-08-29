@@ -11,8 +11,9 @@ import { isResidual, RESIDUAL_THRESHOLD } from './probe';
 import type { ContractEntry } from './contract';
 import { diffContract } from './contract';
 import type { DSLValidation } from './validation';
+import type { MonolithFileReport, LayerViolation, LayerMatrixRow, ArchLayerResult } from './data/api';
 
-export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe' | 'contract';
+export type SubViewTab = 'sandbox' | 'history' | 'issues' | 'source' | 'sync' | 'probe' | 'contract' | 'health';
 
 export interface VersionEntry {
   name: string;          // v1 / v2 ...
@@ -45,6 +46,35 @@ export interface SubViewContext {
   contract: ContractEntry[];  // 运行时契约台账（静态基线 + 探针观测回写）
   validation?: DSLValidation | null;  // 阶段 B · P0：DSL 校验结果（问题清单置顶 schema 错误）
   rawDsl?: unknown;  // 阶段 B · P1：当前已应用的原始 DSL（源码页签预览沙盘编辑）
+  health?: HealthReport;  // 代码体检：巨石体检 + 架构分层（异步拉后端，视图自动加载）
+}
+
+/** 代码体检视图的数据形态（由胶水层 main.ts 异步填充，纯渲染只读）
+ * 阈值档位独立维护三份巨石体检结果 + 一份架构分层（档位无关），切档位不重扫 */
+export type HealthModeId = 'strict' | 'standard' | 'relaxed';
+export interface HealthMonolith {
+  total_files: number;
+  oversized: number;
+  cohesive: number;
+  reports: MonolithFileReport[];
+}
+export interface HealthModeState {
+  monolith?: HealthMonolith;
+  runAt?: number;
+  loading: boolean;
+  error?: string;
+}
+export interface HealthReport {
+  /** 体检针对的 feature（离线快照为 null → 视图提示不可体检） */
+  feature: string | null;
+  /** 当前选中的阈值档位 */
+  active: HealthModeId;
+  /** 架构分层与阈值档位无关，只拉一次 */
+  arch?: ArchLayerResult;
+  archAt?: number;
+  archError?: string;
+  /** 三档各一份巨石体检（懒加载 + 后台预取，切档位秒切） */
+  modes: Record<HealthModeId, HealthModeState>;
 }
 
 /* ================= 工具 ================= */
@@ -330,6 +360,7 @@ export const subViewMeta: Record<Exclude<SubViewTab, 'sandbox'>, { title: string
   sync: { title: '同步记录', icon: 'refresh-cw', hint: '来源接线 / 探针埋拔 / 运行时回写 / 定稿 / 数据源切换的实时时间线', tab: 'sync' },
   probe: { title: '探针管理', icon: 'scan', hint: '全项目埋点总台账：埋 → 运行观测 → 拔除/残留自检（LLM 忘拔的兜底底账）', tab: 'probe' },
   contract: { title: '运行时契约', icon: 'file-diff', hint: '每张卡的实时入/出数据名 + 观测轨迹（静态基线 + 探针自动回写，活文档）', tab: 'contract' },
+  health: { title: '代码体检', icon: 'stethoscope', hint: '巨石体检（行数分档 + 内聚降级）与架构分层层间违规，可切换阈值档位', tab: 'health' },
 };
 export function headerHtml(tab: Exclude<SubViewTab, 'sandbox'>, ctx: SubViewContext): string {
   const meta = subViewMeta[tab];
@@ -359,8 +390,128 @@ export function renderSubview(tab: SubViewTab, ctx: SubViewContext): string {
   else if (tab === 'source') body = sourceHtmlAll(ctx);
   else if (tab === 'probe') body = probeHtmlAll(ctx);
   else if (tab === 'contract') body = contractHtmlAll(ctx);
+  else if (tab === 'health') body = healthHtmlAll(ctx);
   else body = syncHtmlAll(ctx);
   return `${headerHtml(tab as Exclude<SubViewTab, 'sandbox'>, ctx)}<div class="dslw-sv-body">${body}</div>`;
+}
+
+/* ================= 代码体检（巨石体检 + 架构分层违规） =================
+   · 数据由胶水层 main.ts 异步调后端拉取（/api/monolith + /api/arch-layer），
+   · 三档阈值各存一份巨石体检（main.ts 点击档位懒加载 + 命中缓存，不预取），切档位秒切不重扫；
+   · 文件名可点击定位到文件管理器（data-reveal → /api/reveal-file）；
+   · 巨石文件带「提案拆分」按钮（data-propose-split → 代码审批闭环）。 */
+function healthBase(p: string): string {
+  return p.split('/').pop() || p;
+}
+function healthTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+export const HEALTH_MODES: Array<{ id: HealthModeId; label: string; warn: number; crit: number }> = [
+  { id: 'strict', label: '严格', warn: 300, crit: 600 },
+  { id: 'standard', label: '标准', warn: 500, crit: 1000 },
+  { id: 'relaxed', label: '宽松', warn: 800, crit: 1600 },
+];
+/** 文件名 → 可点击定位到系统文件管理器（粘在 main.ts 的 data-reveal 委托上） */
+function revealSpan(p: string, base: string): string {
+  return `<span class="dslw-sv-inode dslw-reveal" data-reveal="${esc(p)}" title="点击在文件管理器中定位：${esc(p)}"><i data-lucide="folder-open"></i>${esc(base)}</span>`;
+}
+function healthMonolithRow(r: MonolithFileReport): string {
+  const cls = r.status === 'critical' ? 'dslw-badge-danger'
+    : r.status === 'warning' ? 'dslw-badge-warn'
+    : 'dslw-badge-ok';
+  const zh = r.status === 'critical' ? '严重' : r.status === 'warning' ? '警告' : '内聚';
+  const comm = r.communities.length
+    ? `<div class="dslw-sv-idesc">建议拆分：${r.communities.map((c) =>
+        `<span class="dslw-health-comm">${esc(c.suggested_name)}（~${c.est_lines} 行 / ${c.decls.length} 声明）
+          <button class="dslw-sv-btn mini" data-propose-split data-path="${esc(r.path)}" data-name="${esc(c.suggested_name)}" data-lines="${c.est_lines}" title="生成拆分提案进代码审批">提案拆分</button>
+        </span>`).join('')}</div>`
+    : '';
+  return `
+    <div class="dslw-sv-issue ${r.status === 'critical' ? 'severe' : ''}">
+      <div class="dslw-sv-ihead">
+        <span class="dslw-badge ${cls}">${zh}</span>
+        ${revealSpan(r.path, healthBase(r.path))}
+        <span style="margin-left:auto;font-size:11px;color:var(--dslw-muted-foreground);font-variant-numeric:tabular-nums;">
+          ${r.lines} 行 · ${r.decl_count} 声明${r.communities.length ? ` · ${r.communities.length} 社区` : ''}
+        </span>
+      </div>
+      ${comm}
+      ${r.suggestion ? `<div class="dslw-sv-idesc">${esc(r.suggestion)}</div>` : ''}
+    </div>`;
+}
+function healthViolRow(v: LayerViolation): string {
+  return `
+    <div class="dslw-sv-issue severe violation">
+      <div class="dslw-sv-ihead">
+        <span class="dslw-badge dslw-badge-danger">${esc(v.from_layer)}</span>
+        ${revealSpan(v.from_file, healthBase(v.from_file))}
+        <span class="dslw-health-arrow">→</span>
+        <span class="dslw-badge dslw-badge-warn">${esc(v.to_layer)}</span>
+        ${revealSpan(v.to_file, healthBase(v.to_file))}
+      </div>
+      <div class="dslw-sv-idesc">违规引用 <b>${esc(v.via)}</b> —— ${esc(v.from_layer)} 层不应依赖 ${esc(v.to_layer)} 层</div>
+    </div>`;
+}
+function healthMatrixChips(rows: LayerMatrixRow[]): string {
+  if (!rows.length) return '';
+  return `<div class="dslw-health-matrix">${rows.map((r) =>
+    `<span class="dslw-health-matrix-chip"><b>${esc(r.from)}</b> → <b>${esc(r.to)}</b> ×${r.count}</span>`).join('')}</div>`;
+}
+function healthHtmlAll(ctx: SubViewContext): string {
+  const h = ctx.health;
+  if (!h) return `<div class="dslw-empty">打开视图后自动拉取体检数据…</div>`;
+  if (!h.feature) return `<div class="dslw-empty">未连接真实后端（缺 feature），无法体检。请先连上 design-canvas 后端。</div>`;
+  const mode = h.modes[h.active];
+  const m = mode?.monolith;
+  const a = h.arch;
+  if (mode?.loading && !m && !a) return `<div class="dslw-empty">正在拉取体检数据…（巨石体检 + 架构分层，只读分析）</div>`;
+  if (mode?.error && !m && !a) return `<div class="dslw-empty" style="color:var(--dslw-destructive)">体检失败：${esc(mode.error)}</div>`;
+
+  const stats = m ? (() => {
+    const crit = m.reports.filter((r) => r.status === 'critical').length;
+    const warn = m.reports.filter((r) => r.status === 'warning').length;
+    return `<div class="dslw-sv-stats">
+      <div class="dslw-sv-stat"><b>${m.total_files}</b>文件总数</div>
+      <div class="dslw-sv-stat"><b>${m.oversized}</b>待拆分</div>
+      <div class="dslw-sv-stat"><b>${crit}</b>严重</div>
+      <div class="dslw-sv-stat"><b>${warn}</b>警告</div>
+      <div class="dslw-sv-stat"><b>${m.cohesive}</b>大而内聚</div>
+      ${a ? `<div class="dslw-sv-stat"><b>${a.classified}</b>架构命中</div><div class="dslw-sv-stat"><b>${a.violations.length}</b>层违规</div>` : ''}
+    </div>`;
+  })() : '';
+
+  const bar = `<div class="dslw-health-bar">
+    <span class="dslw-health-bar-label">阈值档位</span>
+    ${HEALTH_MODES.map((mo) => {
+      const on = h.active === mo.id;
+      return `<button class="dslw-sv-btn ${on ? 'is-on' : ''}" data-health-mode="${mo.id}" title="${mo.label}：warning=${mo.warn} 行 / critical=${mo.crit} 行">${mo.label}<em>${mo.warn}/${mo.crit}</em></button>`;
+    }).join('')}
+    <button class="dslw-sv-btn" id="health-run"><i data-lucide="refresh-cw"></i>重新体检</button>
+    ${mode?.loading ? '<span class="dslw-health-running">体检中…</span>' : mode?.runAt ? `<span class="dslw-health-running">上次 ${healthTime(mode.runAt)}</span>` : ''}
+  </div>`;
+
+  const monolithSec = m ? `<div class="dslw-health-sec">
+    <div class="dslw-sv-cmptitle"><i data-lucide="file-warning"></i>巨石体检 · 需关注文件（${m.reports.length} 个，按行数降序）<span class="dslw-health-hint">文件名可点击定位 · 超大文件可一键生成拆分提案</span>
+      ${m.reports.some((r) => r.communities.length)
+        ? `<button class="dslw-sv-btn mini" data-bulk-split data-mode="${h.active}" title="为当前档位所有可拆分文件批量生成拆分提案（进代码审批，可逐个通过/驳回）"><i data-lucide="list-plus"></i>全部生成拆分提案</button>`
+        : ''}
+    </div>
+    ${m.reports.length
+      ? [...m.reports].sort((x, y) => y.lines - x.lines).map(healthMonolithRow).join('')
+      : `<div class="dslw-empty">✓ 无超阈值文件 —— 代码体积健康</div>`}
+  </div>` : '';
+
+  const archSec = a ? `<div class="dslw-health-sec">
+    <div class="dslw-sv-cmptitle"><i data-lucide="git-branch"></i>架构分层 · 层间依赖违规（${a.violations.length} 条）<span class="dslw-health-hint">违规两端文件均可点击定位</span></div>
+    ${a.violations.length ? a.violations.map(healthViolRow).join('') : `<div class="dslw-empty">✓ 层间依赖方向合规，无违规</div>`}
+    ${a.limitations.length ? `<div class="dslw-sv-idesc" style="color:var(--dslw-warning-text);margin-top:8px;">局限：${a.limitations.map(esc).join('；')}</div>` : ''}
+    ${healthMatrixChips(a.layer_matrix)}
+  </div>` : '';
+
+  const archErr = h.archError && !a ? `<div class="dslw-sv-idesc" style="color:var(--dslw-destructive);margin-top:8px;">架构分层拉取失败：${esc(h.archError)}</div>` : '';
+  return stats + bar + monolithSec + archSec + archErr;
 }
 
 /* ================= 探针管理（卡片局部埋点台账） ================= */

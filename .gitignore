@@ -10,3 +10,9 @@ shots/
 /*.png
 *_out.json
 scripts/_*
+
+# 一次性验收脚本（dev 期产物，不入公开仓库）
+/verify*.py
+/probe*.py
+scripts/verify*.py
+scripts/probe*.py

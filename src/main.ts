@@ -10,18 +10,19 @@ import { createIcons, icons as lucideIcons } from 'lucide';
 import type {
   IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
 } from './ir/types';
-import { sources, resolveNavSource } from './data/sources';
+import { resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, traceExec, gatewayStatus, chatCompletion, saveCanvasNote } from './data/api';
-import type { TraceStep } from './data/api';
-import type { CodeChange, GatewayStatus, CanvasNote } from './data/api';
+import { resolveLiveSource, resolveLiveSourceFor, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, revealFile, traceExec, gatewayStatus, chatCompletion, checkMonolith, checkArchLayer, importProjectFromFiles, importProjectFromPath } from './data/api';
+import type { TraceStep, FeatureMeta } from './data/api';
+import type { CodeChange, GatewayStatus } from './data/api';
 import type { DataSource } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
 import {
   renderSubview, countNodes, issuesCount, contractDiffHtml,
 } from './views';
-import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext } from './views';
+import { HEALTH_MODES } from './views';
+import type { VersionEntry, SyncEntry, SubViewTab, SubViewContext, HealthReport, HealthModeId } from './views';
 import { isResidual, RESIDUAL_THRESHOLD, shapeLabel } from './probe';
 import type { Probe } from './probe';
 import { buildContract, applyProbeObservation } from './contract';
@@ -62,7 +63,6 @@ const state = {
   viewMode: 'global' as 'global' | 'detail',
   layoutTemplate: 'grid' as 'radial' | 'flow' | 'grid',
   tab: 'issues' as PanelTab,
-  feedback: '修改' as FeedbackAction,
   safeMode: true,
   registryOpen: false,
   reg: null as Registry | null,
@@ -104,12 +104,24 @@ const state = {
 };
 
 type PanelTab = 'params' | 'issues' | 'code' | 'io' | 'approve';
-type FeedbackAction = '保留' | '修改' | '删除' | '新增';
 
 /** 当前真实 feature 的代码根目录（src_root），代码审批按 project_dir 定位；离线快照为 null */
 let currentProjectDir: string | null = null;
 /** 当前真实 feature 名（live 数据源时才有；离线快照为 null）——探针真回放 trace-exec 的服务端定位参数 */
 let currentFeature: string | null = null;
+/** 「易读(讲解四层导航) / 专业(完整真实 DSL)」模式的数据源：同一四层导航管线，仅喂入原始数据不同 */
+let navSourceEntry: DataSource | null = null;
+let liveSourceEntry: DataSource | null = null;
+/** 代码体检数据：三档阈值各存一份巨石体检（懒加载 + 后台预取），切档位秒切不重扫；架构分层与档位无关只拉一次 */
+let health: HealthReport = {
+  feature: null,
+  active: 'standard',
+  modes: {
+    strict: { loading: false },
+    standard: { loading: false },
+    relaxed: { loading: false },
+  },
+};
 /** 最近一次探针真实回放得到的执行轨迹（design-canvas trace-exec 的真实 steps），渲染到面板供验收 */
 // 上次真回放的执行轨迹（绑定节点，避免换卡后串台）；null = 无真实轨迹（纯模拟/未运行）
 let lastTrace: { nodeId: string; steps: TraceStep[] } | null = null;
@@ -367,7 +379,78 @@ function subviewCtx(): SubViewContext {
     contract: state.contract,
     validation: state.validation,
     rawDsl: state.rawDsl,
+    health,
   };
+}
+/** 三档阈值各存一份巨石体检：target 指定拉哪一档（默认当前 active），已缓存直接命中不重扫；
+ *  feature 变化 / force 强制重拉当前档；架构分层与档位无关，仅在缺失时拉一次。 */
+async function refreshHealth(force = false, target?: HealthModeId): Promise<void> {
+  if (!currentFeature) {
+    health = { ...health, feature: null, archError: undefined };
+    renderSubviewInto();
+    return;
+  }
+  // feature 切换 → 三档 + 架构全部失效，重建为空壳（保留 active 选择）
+  if (health.feature !== currentFeature) {
+    health = {
+      feature: currentFeature,
+      active: health.active,
+      modes: { strict: { loading: false }, standard: { loading: false }, relaxed: { loading: false } },
+    };
+  }
+  const modeId = target ?? health.active;
+  const mode = health.modes[modeId];
+  // 该档已有结果且未强制刷新 → 命中缓存，直接复用（点击切档秒切，不重扫不预取）
+  if (!force && mode?.monolith) {
+    renderSubviewInto();
+    return;
+  }
+  // 该档正在加载中 → 只渲染当前 loading 态，不重复发请求
+  if (!force && mode?.loading) {
+    renderSubviewInto();
+    return;
+  }
+  const needArch = !health.arch && !health.archError;
+  health = {
+    ...health,
+    feature: currentFeature,
+    modes: { ...health.modes, [modeId]: { ...health.modes[modeId], loading: true, error: undefined } },
+  };
+  renderSubviewInto();
+  try {
+    const [monolith, arch] = await Promise.all([
+      checkMonolith(currentFeature, warnOf(modeId), critOf(modeId)),
+      needArch ? checkArchLayer(currentFeature) : health.arch,
+    ]);
+    const archPatch = needArch ? { arch, archAt: Date.now() } : {};
+    health = {
+      ...health,
+      ...archPatch,
+      modes: { ...health.modes, [modeId]: { monolith, runAt: Date.now(), loading: false } },
+    };
+  } catch (e) {
+    health = {
+      ...health,
+      modes: { ...health.modes, [modeId]: { ...health.modes[modeId], loading: false, error: (e as Error).message || String(e) } },
+    };
+  }
+  renderSubviewInto();
+  updateSideBadges();
+}
+/** 档位 → 阈值线 */
+function warnOf(id: HealthModeId): number {
+  return HEALTH_MODES.find((m) => m.id === id)?.warn ?? 500;
+}
+function critOf(id: HealthModeId): number {
+  return HEALTH_MODES.find((m) => m.id === id)?.crit ?? 1000;
+}
+/** 切换阈值档位：只切 active，该档已缓存则秒切；未缓存才点击触发异步拉取（懒加载），绝不预取 */
+function switchHealthMode(id: HealthModeId) {
+  if (!currentFeature) return;
+  if (health.active === id) return;
+  health = { ...health, active: id };
+  renderSubviewInto();
+  if (!health.modes[id]?.monolith) void refreshHealth(false, id);
 }
 function overrideChanges(): string[] {
   return [...state.sourceOverrides.entries()].map(([id, cons]) => {
@@ -453,6 +536,7 @@ function openSubView(tab: SubViewTab) {
   renderSubviewInto();
   document.querySelectorAll<HTMLElement>('.dslw-nav-item').forEach((item) =>
     item.classList.toggle('active', item.dataset.nav === tab));
+  if (tab === 'health') void refreshHealth();
 }
 function showSandbox() {
   state.svTab = 'sandbox';
@@ -484,6 +568,14 @@ function renderSubviewInto() {
   if (applyBtn) applyBtn.addEventListener('click', dslApply);
   const resetBtn = subviewEl.querySelector<HTMLButtonElement>('#sv-reset');
   if (resetBtn) resetBtn.addEventListener('click', dslReset);
+  // 代码体检：重新体检（强制重扫当前档）+ 阈值档位切换（懒加载命中缓存，秒切不重扫）
+  const runBtn = subviewEl.querySelector<HTMLButtonElement>('#health-run');
+  if (runBtn) runBtn.addEventListener('click', () => void refreshHealth(true));
+  subviewEl.querySelectorAll<HTMLButtonElement>('[data-health-mode]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const id = b.dataset.healthMode as HealthModeId;
+      if (HEALTH_MODES.some((m) => m.id === id)) switchHealthMode(id);
+    }));
 }
 
 /* ================= 阶段 B · P1 DSL 预览沙盘 =================
@@ -555,6 +647,8 @@ function updateSideBadges() {
   if (probeEl) probeEl.textContent = String(state.probes.length);
   const contractEl = $('.dslw-nav-item[data-nav="contract"] .dslw-nav-badge-num');
   if (contractEl) contractEl.textContent = String(state.contract.length);
+  const healthEl = $('.dslw-nav-item[data-nav="health"] .dslw-nav-badge-num');
+  if (healthEl) healthEl.textContent = String(health.modes[health.active]?.monolith?.oversized ?? 0);
   updateFooterVersion();
 }
 
@@ -591,6 +685,119 @@ function renderProjectStatus() {
   // 全局离线提示条：仅后端不可达时显示（有连接即隐藏），常驻提示当前是离线观测而非实时
   const banner = $('#offline-banner');
   if (banner) banner.hidden = !!live?.connected;
+}
+
+/* ================= 项目管理：切换项目 + 导入新项目（追踪其 DSL） ================= */
+
+/** 切换到后端某个 feature：重建「易读/专业」双数据源 → 归一化加载 → 挂 live 定位，供全站追踪该项目的 DSL */
+async function switchToFeature(feature: string, opts?: { silent?: boolean }): Promise<void> {
+  const [nav, live] = await Promise.all([resolveNavSource(feature), resolveLiveSourceFor(feature)]);
+  const src = nav ?? live?.source;
+  if (!src) throw new Error(`无法加载项目「${feature}」的数据源（后端未就绪？）`);
+  navSourceEntry = nav;
+  liveSourceEntry = live?.source ?? null;
+  currentProjectDir = live?.projectDir ?? null;
+  currentFeature = feature;
+  (window as any).__dslwLive = { connected: true, source: src.id, feature, projectDir: currentProjectDir };
+  loadProject(src.project, !!opts?.silent, src.rawDsl, true);
+  refreshModeToggle();
+  // 模式按钮高亮对齐实际加载的源：有 nav → 易读；缺 nav（新项目未生成 overview/teach）→ 专业
+  $('#mode-toggle')?.querySelectorAll<HTMLButtonElement>('.dslw-seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === 'readable' ? !!nav : !!live?.source);
+  });
+  renderProjectStatus();
+  void loadNotes(feature);
+  pushLog('data', `已切换到项目「${feature}」 · 追踪其 DSL（易读/专业两源已重建）`);
+  if (!opts?.silent) updateSideBadges();
+}
+
+/** 拉后端 feature 列表，填充侧栏「切换项目」下拉（当前 feature 置为选中项） */
+async function refreshProjectList(selectFeature?: string) {
+  let metas: FeatureMeta[] = [];
+  try { metas = await listFeatures(); } catch { /* 后端不可达：下拉保持空态 */ }
+  const sel = $('#project-switch') as HTMLSelectElement | null;
+  if (!sel) return;
+  const cur = selectFeature || sel.value || currentFeature || '';
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">— 选择项目 —</option>'
+    + metas
+        .filter((m) => m.feature)
+        .map((m) => `<option value="${esc(m.feature)}" ${m.feature === cur ? 'selected' : ''}>${esc(m.title || m.feature)}（${m.files} 文件）</option>`)
+        .join('');
+  if (!cur && prev && metas.some((m) => m.feature === prev)) sel.value = prev; // 无当前项时保留用户上次选择
+}
+
+/** 从 <input webkitdirectory> 所选目录读取文本源码 → 上传 /api/import → 导入后自动切到新项目 */
+async function importNewProject(): Promise<void> {
+  const input = $('#import-dir-input') as HTMLInputElement;
+  const progress = $('#import-progress');
+  const btn = $('#import-project-btn') as HTMLButtonElement;
+  const files = Array.from(input.files || []);
+  input.value = ''; // 清空以便再次选择同一目录
+  if (!files.length) return;
+
+  // 只传文本源码：过滤依赖/构建产物/二进制/超大文件，避免把日志与二进制当文本拖垮导入
+  const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|\.design-canvas|__pycache__|\.next|\.venv|venv|target)(\/|$)/;
+  const BIN_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|svg|woff2?|ttf|eot|pdf|zip|tar|gz|7z|rar|exe|dll|so|dylib|a|o|class|jar|pyc|pyd|wasm|map|lock|db|sqlite|node|ico|mp4|mov|avi|mp3|wav|flac|webm)$/i;
+  const BIN_BYTES = /[\x00-\x08\x0B\x0C\x0E-\x1F]/; // 空字节等不可打印控制字符 → 视为二进制
+  const MAX_TEXT = 4 * 1024 * 1024; // 单文件 > 4MB 跳过
+
+  const uploads: { path: string; content: string }[] = [];
+  let skipped = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const rel = f.webkitRelativePath || f.name;
+    if (!rel || SKIP_DIR.test(rel) || BIN_EXT.test(rel)) { skipped++; continue; }
+    if (f.size > MAX_TEXT) { skipped++; continue; }
+    let content: string;
+    try { content = await f.text(); } catch { skipped++; continue; }
+    if (content.length > 8 * 1024 * 1024 || BIN_BYTES.test(content.slice(0, 8192))) { skipped++; continue; }
+    uploads.push({ path: rel.replace(/\\/g, '/'), content });
+    if (progress) progress.textContent = `读取源码 ${i + 1}/${files.length} · 待上传 ${uploads.length} 个${skipped ? ` · 已跳过 ${skipped}` : ''}`;
+  }
+  if (!uploads.length) { toast('没有可导入的文本源码文件', 'circle-x'); return; }
+
+  try {
+    if (btn) btn.disabled = true;
+    if (progress) { progress.hidden = false; progress.classList.remove('done'); progress.textContent = `正在导入 ${uploads.length} 个文件 → 后端扫描解析 DSL…`; }
+    const r = await importProjectFromFiles(uploads);
+    toast(`项目导入完成：${r.feature}`, 'package-plus');
+    if (progress) progress.textContent = `导入完成 · ${r.feature} · 正在追踪它的 DSL…`;
+    await refreshProjectList(r.feature);
+    await switchToFeature(r.feature);
+    if (progress) { progress.textContent = '已开始追踪新项目 DSL'; progress.classList.add('done'); }
+  } catch (e) {
+    toast(`导入失败：${(e as Error).message}`, 'circle-x');
+    if (progress) progress.textContent = `导入失败：${(e as Error).message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+    setTimeout(() => { if (progress) { progress.hidden = true; progress.textContent = ''; progress.classList.remove('done'); } }, 4000);
+  }
+}
+
+/** 本地绝对路径导入（大项目免上传）：填路径 → POST /api/import source_dir → 自动切到新项目 */
+async function importLocalPath(): Promise<void> {
+  const input = $('#import-path-input') as HTMLInputElement | null;
+  const progress = $('#import-progress');
+  const btn = $('#import-path-btn') as HTMLButtonElement;
+  const src = (input?.value || '').trim();
+  if (!src) { toast('请先填写本地绝对路径', 'circle-x'); input?.focus(); return; }
+  try {
+    if (btn) btn.disabled = true;
+    if (progress) { progress.hidden = false; progress.classList.remove('done'); progress.textContent = `正在导入本地路径：${src} → 后端扫描解析 DSL…`; }
+    const r = await importProjectFromPath(src);
+    toast(`项目导入完成：${r.feature}`, 'package-plus');
+    if (progress) progress.textContent = `导入完成 · ${r.feature} · 正在追踪它的 DSL…`;
+    await refreshProjectList(r.feature);
+    await switchToFeature(r.feature);
+    if (progress) { progress.textContent = '已开始追踪新项目 DSL'; progress.classList.add('done'); }
+  } catch (e) {
+    toast(`导入失败：${(e as Error).message}`, 'circle-x');
+    if (progress) progress.textContent = `导入失败：${(e as Error).message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+    setTimeout(() => { if (progress) { progress.hidden = true; progress.textContent = ''; progress.classList.remove('done'); } }, 4000);
+  }
 }
 
 /* ================= 卡片局部埋点（运行时局部探针） ================= */
@@ -908,6 +1115,11 @@ function nodeHtml(n: IRNode, hl?: { in: Set<string>; out: Set<string> }): string
   const drill = n.children
     ? `<button class="dslw-node-drill" data-drill="${n.id}" title="展开子图">${n.children.nodes.length} 项<i data-lucide="chevron-right"></i></button>`
     : `<span class="dslw-node-footer-plain">${n.statusText}</span>`;
+  // 源码文件卡：右侧「跳转到文件」按钮 → 系统文件管理器精确定位。
+  // 用独立 data-node-reveal（不走全局 data-reveal click 委托），由 pointerdown 独占处理，避免同一次点击触发两次定位。
+  const revealBtn = n.file
+    ? `<button class="dslw-node-reveal" data-node-reveal="${esc(n.file)}" title="点击在文件管理器中定位：${esc(n.file)}"><i data-lucide="folder-open"></i>跳转到文件</button>`
+    : '';
   // 统一复用系统浅色卡片款式（mock 同款）；数据自带模块色降级为顶部主题色条。
   // 宽度收敛到紧凑尺寸：真实 DSL 容器宽(几百~900)会让卡片变超长条，钳到正常大小。
   const cardW = Math.min(n.w, 240);
@@ -980,7 +1192,7 @@ function nodeHtml(n: IRNode, hl?: { in: Set<string>; out: Set<string> }): string
     ${shapeTag}
     ${pinsTag}
     ${rtChip}
-    <div class="dslw-node-footer">${drill}${probeAction}</div>
+    <div class="dslw-node-footer">${drill}${revealBtn}${probeAction}</div>
   </div>`;
 }
 function renderNodes() {
@@ -1414,7 +1626,12 @@ function renderPanel() {
   const refPanelD = refData();
   if (refPanelD) { renderRefPanel(refPanelD); return; }
   const n = currentView().nodes.find((x) => x.id === state.selectedId);
-  if (!n) { panel.innerHTML = `<div class="dslw-panel-body"><div class="dslw-empty">点击一个节点查看详情、问题与参数。</div></div>`; return; }
+  if (!n) {
+    // 无选中节点（如视图切换后旧选中失效）：收起右侧面板，不留空壳遮住右上角控件
+    panel.classList.remove('is-open');
+    panel.innerHTML = '';
+    return;
+  }
   const p: IRPanel = n.panel || emptyPanel(n);
   // V2 · 数据流埋点：本节点的产出/来源（免连线，想深究才看明细）
   const proP = producerOf(n);
@@ -1486,17 +1703,7 @@ function renderPanel() {
       <div class="dslw-panel-header-sub">${n.children ? `内含子图 <b>${n.children.nodes.length}</b> 个节点 · 双击节点或点沙盘展开按钮下钻` : ''}</div>
     </div>
     <div class="dslw-panel-body accordion">${auxHtml}${sectionsHtml}</div>
-    <div class="dslw-feedback">
-      <div class="dslw-feedback-title">提交你的看法 · ${esc(n.label)}</div>
-      <div class="dslw-feedback-actions" id="fb-actions">
-        ${(['保留', '修改', '删除', '新增'] as FeedbackAction[]).map((a) => `<button class="dslw-fb-btn ${a === state.feedback ? 'active' : ''}" data-fb="${a}">${a}</button>`).join('')}
-      </div>
-      <textarea class="dslw-feedback-textarea" id="fb-input" placeholder="用自然语言描述你的想法，AI会理解并重新生成"></textarea>
-      <div class="dslw-feedback-foot">
-        <span class="dslw-feedback-hint">你也可以拖拽沙盘模块调整流程</span>
-        <button class="dslw-feedback-send" id="fb-send"><i data-lucide="send"></i>发送</button>
-      </div>
-    </div>`;
+  `;
   icons();
 
   $('#panel-close')!.addEventListener('click', () => panel.classList.remove('is-open'));
@@ -1507,13 +1714,6 @@ function renderPanel() {
       item.classList.toggle('is-open');
       icons(); // 重新渲染箭头 icon
     }));
-  $('#fb-actions')!.querySelectorAll<HTMLElement>('.dslw-fb-btn').forEach((b) =>
-    b.addEventListener('click', () => {
-      state.feedback = b.dataset.fb as FeedbackAction;
-      $('#fb-actions')!.querySelectorAll('.dslw-fb-btn').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-    }));
-  $('#fb-send')!.addEventListener('click', sendFeedback);
   panel.querySelectorAll<HTMLElement>('.dslw-issue-btn').forEach((b) => b.addEventListener('click', onIssueAction));
   panel.querySelectorAll<HTMLInputElement>('input, select').forEach((i) =>
     i.addEventListener('input', () => toast('参数已更新（本地预览）', 'refresh-cw')));
@@ -1576,7 +1776,7 @@ function codeHtml(code: IRPanel['code']): string {
   if (!code || !code.length) return `<div class="dslw-empty">无关联代码</div>`;
   return code.map((c) => `
     <div class="dslw-code-file">
-      <div class="dslw-code-path"><i data-lucide="file-code"></i>${esc(c.path)}</div>
+      <div class="dslw-code-path"><i data-lucide="file-code"></i><span class="dslw-reveal-link" data-reveal="${esc(c.path)}" title="点击在文件管理器中定位：${esc(c.path)}"><i data-lucide="folder-open"></i>${esc(c.path)}</span></div>
       ${c.responsibility ? `<div class="dslw-code-desc">${esc(c.responsibility)}</div>` : ''}
       ${c.apis.length ? `<div class="dslw-code-apis">${c.apis.map((a) => `<code>${esc(a)}</code>`).join('')}</div>` : ''}
       ${c.deps.length ? `<div class="dslw-code-deps">依赖：${c.deps.map((d) => `<span class="dslw-chip">${esc(d)}</span>`).join('')}</div>` : ''}
@@ -1654,27 +1854,16 @@ async function onApproveAction(action: 'approve' | 'reject', id: string) {
   try {
     if (action === 'approve') {
       const r = await approveChange(currentProjectDir, id);
-      if (r.success) { recordCodeView('保留', r.result || '已执行写盘'); toast(`已执行：${r.result || '写盘完成'}`, 'check'); }
+      if (r.success) { toast(`已执行：${r.result || '写盘完成'}`, 'check'); }
       else toast(`审批失败：${r.error || '未知'}`, 'alert');
     } else {
       const r = await rejectChange(currentProjectDir, id);
-      if (r.success) { recordCodeView('删除', r.result || '已驳回丢弃'); toast(`已驳回：${r.result || '丢弃完成'}`, 'x'); }
+      if (r.success) { toast(`已驳回：${r.result || '丢弃完成'}`, 'x'); }
       else toast(`驳回失败：${r.error || '未知'}`, 'alert');
     }
     refreshApprovals();
   } catch (e) {
     toast('design-canvas API 异常：' + (e as Error).message, 'alert');
-  }
-}
-/** 复用「提交看法」机制：把审批决定落成一条看法反馈（保留=通过 / 删除=驳回） */
-function recordCodeView(action: FeedbackAction, note: string) {
-  state.feedback = action;
-  const fb = $('#fb-input') as HTMLTextAreaElement | null;
-  if (fb) {
-    fb.value = fb.value.trim() ? fb.value.trim() + '\n' + note : note;
-    const actBtn = panel.querySelector<HTMLElement>(`.dslw-fb-btn[data-fb="${action}"]`);
-    panel.querySelectorAll('.dslw-fb-btn').forEach((x) => x.classList.remove('active'));
-    actBtn?.classList.add('active');
   }
 }
 function onIssueAction(e: Event) {
@@ -1689,43 +1878,6 @@ function onIssueAction(e: Event) {
   const remain = panel.querySelectorAll('.dslw-issue:not(.resolved)').length;
   if (accTitle) accTitle.textContent = `问题清单 (${remain})`;
   toast(msg, action === 'accept' ? 'check' : 'message-square');
-}
-// 「提交你的看法」→ 真实批注通道（对齐 8.4 契约）：后端可达 → POST /api/canvas-notes 保存真实批注；
-// 无后端 → 明示「反馈通道停用」；保存后查网关，无 LLM → 明示「AI 决策停用」。绝不假装 AI 处理。
-async function sendFeedback() {
-  const btn = $('#fb-send') as HTMLButtonElement;
-  const input = $('#fb-input') as HTMLTextAreaElement;
-  const text = input.value.trim();
-  if (!text) { toast('请先写下你的看法'); return; }
-  const live = (window as any).__dslwLive as { connected?: boolean } | undefined;
-  if (!currentFeature || !live?.connected) {
-    toast('未连接后端（serve），反馈通道停用', 'info');
-    return;
-  }
-  const nodeLabel = state.selectedId ? (findNodeById(state.selectedId)?.label || '') : '';
-  const note: CanvasNote = {
-    id: 'fb-' + Date.now().toString(36),
-    type: 'text',
-    text: `[${state.feedback}${nodeLabel ? ' ' + nodeLabel : ''}] ${text}`,
-    anchor: state.selectedId ? { nodeId: state.selectedId, ox: 0, oy: 0 } : undefined,
-    status: 'open',
-    created: new Date().toISOString(),
-    source: 'workbench-feedback',
-  };
-  btn.disabled = true;
-  try {
-    await saveCanvasNote(currentFeature, note);
-  } catch (e) {
-    toast('保存失败：' + ((e as Error).message || String(e)), 'alert-triangle');
-    btn.disabled = false;
-    return;
-  }
-  input.value = '';
-  btn.disabled = false;
-  icons();
-  let gw: GatewayStatus | null = null;
-  try { gw = await gatewayStatus(); } catch { /* 网关状态拉取失败按未配置处理 */ }
-  toast(gw?.configured ? '已提交批注，AI 将决策处理' : '批注已保存；LLM 未配置，AI 决策停用', gw?.configured ? 'sparkles' : 'info');
 }
 
 /* ================= Toast ================= */
@@ -1994,7 +2146,70 @@ async function onRefRenameDecide(id: string, action: 'approve' | 'reject') {
     toast('design-canvas API 异常：' + (e as Error).message, 'alert');
   }
 }
-/** 重命名通过后重新拉取后端最新 DSL，让画布 / 注册表 / 引用图谱同步到新数据名 */
+/** 代码体检 → 审批闭环：巨石报告点「提案拆分」→ 生成 split_plan 变更提案进代码审批（干跑预览，不落盘） */
+async function proposeSplitPlan(btn: HTMLElement) {
+  const path = btn.dataset.path || '';
+  const name = btn.dataset.name || '';
+  const lines = Number(btn.dataset.lines || 0);
+  if (!path || !name) { toast('拆分提案缺参数', 'circle-x'); return; }
+  if (!currentProjectDir || !currentFeature) {
+    toast('未绑定真实后端（缺 project_dir / feature），无法提交拆分提案', 'circle-x');
+    return;
+  }
+  try {
+    const r = await proposeChange({
+      kind: 'split_plan',
+      project_dir: currentProjectDir,
+      op: { feature: currentFeature, file: path, suggested_name: name, est_lines: lines },
+      submitter: '代码体检',
+    });
+    if (r.success && r.change) {
+      toast(`已生成拆分提案：${name}（可在代码审批中通过/驳回）`, 'git-branch');
+    } else {
+      toast(`提案失败：${r.error || '未知错误'}`, 'circle-x');
+    }
+  } catch (e) {
+    toast(`提案失败：${(e as Error).message}`, 'circle-x');
+  }
+}
+/** 一键批量生成拆分提案：遍历当前档位所有可拆分文件，逐个生成 split_plan（后端自动去重，跳过已 pending 的） */
+async function bulkSplitProposals(btn: HTMLButtonElement) {
+  const modeId = (btn.dataset.mode || health.active) as HealthModeId;
+  const m = health.modes[modeId]?.monolith;
+  if (!m || !currentProjectDir || !currentFeature) { toast('体检数据未就绪，无法批量拆分', 'circle-x'); return; }
+  const targets = m.reports.filter((r) => r.communities.length);
+  const total = targets.reduce((s, r) => s + r.communities.length, 0);
+  if (!total) { toast('当前档位没有可拆分的文件', 'circle-x'); return; }
+  const modeLabel = HEALTH_MODES.find((x) => x.id === modeId)?.label ?? modeId;
+  if (!window.confirm(
+    `为当前「${modeLabel}」档生成 ${total} 条拆分提案（${targets.length} 个文件），全部进代码审批，待你逐个通过/驳回。\n生成仅做语法门干跑预览，不写文件；已在审批中的同名提案会自动跳过。\n确定生成？`)) return;
+  const orig = btn.innerHTML;
+  btn.disabled = true;
+  btn.textContent = `生成中…（${targets.length} 文件 / ${total} 提案）`;
+  let made = 0, dup = 0, failed = 0;
+  try {
+    for (const r of targets) {
+      for (const c of r.communities) {
+        try {
+          const res = await proposeChange({
+            kind: 'split_plan',
+            project_dir: currentProjectDir,
+            op: { feature: currentFeature, file: r.path, suggested_name: c.suggested_name, est_lines: c.est_lines },
+            submitter: '代码体检·批量',
+          });
+          if (res.success) { res.duplicate ? dup++ : made++; }
+          else failed++;
+        } catch { failed++; }
+      }
+    }
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
+  }
+  toast(made
+    ? `已生成 ${made} 条拆分提案${dup ? `（跳过 ${dup} 条已在审批中）` : ''}${failed ? `（失败 ${failed}）` : ''} —— 到代码审批中逐个处理`
+    : (dup ? `没有新提案：${dup} 条已在审批中` : `生成失败 ${failed} 条`), made ? 'git-branch' : 'circle-x');
+}
 async function reloadLiveAfterRename() {
   try {
     const live = await resolveLiveSource();
@@ -2153,7 +2368,12 @@ function bindStatic() {
   $('#fit-btn')!.addEventListener('click', fitToView);
   $('#hint-fit')!.addEventListener('click', (e) => { e.preventDefault(); fitToView(); });
   $('#help-btn')!.addEventListener('click', () => toast('点击节点查看详情 · 双击可展开子图 · 拖动节点调整流程', 'help-circle'));
-  $('#panel-trigger')!.addEventListener('click', () => panel.classList.add('is-open'));
+  $('#panel-trigger')!.addEventListener('click', () => {
+    if (panel.classList.contains('is-open')) { panel.classList.remove('is-open'); return; }
+    // 无选中内容/无引用图谱：不打开空壳面板（没有 X 可关），改为提示先选节点
+    if (!state.selectedId && !refData()) { toast('先在沙盘点击一个节点，右侧面板展示详情、问题与参数', 'mouse-pointer-click'); return; }
+    renderPanel();
+  });
   $('#registry-trigger')!.addEventListener('click', () => {
     const open = !registryEl.classList.contains('is-open');
     state.registryOpen = open;
@@ -2203,13 +2423,27 @@ function bindStatic() {
   $('#menu-btn')!.addEventListener('click', openSidebar);
   $('#backdrop')!.addEventListener('click', () => { closeSidebar(); panel.classList.remove('is-open'); });
 
-  // 数据源切换
-  const sel = $('#ds-switch') as HTMLSelectElement;
-  sources.forEach((s) => sel.add(new Option(s.label, s.id)));
-  sel.addEventListener('change', () => {
-    const src = sources.find((s) => s.id === sel.value);
-    if (src) loadProject(src.project, false, src.rawDsl, true);
+  // 数据源切换改「易读(讲解) / 专业」模式按钮：由 setupModeToggle 注册（等 init 数据源就绪）
+
+  // 项目管理：导入新项目（目录选择 → 上传 → 自动切到新项目）+ 切换要追踪的 DSL 项目
+  const importBtn = $('#import-project-btn');
+  const dirInput = $('#import-dir-input') as HTMLInputElement | null;
+  importBtn?.addEventListener('click', () => dirInput?.click());
+  dirInput?.addEventListener('change', () => void importNewProject());
+  const pathInput = $('#import-path-input') as HTMLInputElement | null;
+  const pathBtn = $('#import-path-btn');
+  pathBtn?.addEventListener('click', () => void importLocalPath());
+  pathInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') void importLocalPath(); });
+  const projSwitch = $('#project-switch') as HTMLSelectElement | null;
+  projSwitch?.addEventListener('change', () => {
+    const f = projSwitch.value;
+    if (!f) return;
+    projSwitch.disabled = true;
+    void switchToFeature(f)
+      .catch((e) => toast(`切换项目失败：${(e as Error).message}`, 'circle-x'))
+      .finally(() => { projSwitch.disabled = false; });
   });
+  void refreshProjectList();
 }
 
 /* ================= 沙盘交互 ================= */
@@ -2228,6 +2462,18 @@ nodesLayer.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     e.stopPropagation();
     drill(drillBtn.dataset.drill!);
+    return;
+  }
+  // 卡片上的「跳转到文件」按钮同样处理：不选中卡片，直接在文件管理器中定位（独立 data-node-reveal，不会被全局 click 委托重复触发）
+  const revealBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-node-reveal]');
+  if (revealBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const p = revealBtn.dataset.nodeReveal || '';
+    if (!currentProjectDir) { toast('未绑定真实后端（缺 project_dir），无法定位文件', 'circle-x'); return; }
+    void revealFile(currentProjectDir, p)
+      .then((abs) => toast(abs ? `已在文件管理器中定位：${abs}` : '定位失败（后端未响应）', abs ? 'folder-open' : 'circle-x'))
+      .catch(() => toast('定位失败', 'circle-x'));
     return;
   }
   const nodeEl = (e.target as HTMLElement).closest<HTMLElement>('.dslw-node');
@@ -2323,6 +2569,31 @@ document.addEventListener('click', (e) => {
   e.stopPropagation();
   drill(b.dataset.drill!);
 });
+// 代码体检：点击文件名 → 系统文件管理器定位（data-reveal，后端 /api/reveal-file）
+document.addEventListener('click', (e) => {
+  const r = (e.target as HTMLElement).closest<HTMLElement>('[data-reveal]');
+  if (!r) return;
+  e.stopPropagation();
+  const p = r.dataset.reveal || '';
+  if (!currentProjectDir) { toast('未绑定真实后端（缺 project_dir），无法定位文件', 'circle-x'); return; }
+  void revealFile(currentProjectDir, p)
+    .then((abs) => toast(abs ? `已在文件管理器中定位：${abs}` : '定位失败（后端未响应）', abs ? 'folder-open' : 'circle-x'))
+    .catch(() => toast('定位失败', 'circle-x'));
+});
+// 代码体检 → 审批闭环：巨石/层违规条目一键生成拆分提案进代码审批（data-propose-split）
+document.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-propose-split]');
+  if (!b) return;
+  e.stopPropagation();
+  void proposeSplitPlan(b);
+});
+// 代码体检 → 审批闭环：当前档位一键批量生成全部拆分提案（data-bulk-split）
+document.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-bulk-split]');
+  if (!b) return;
+  e.stopPropagation();
+  void bulkSplitProposals(b as HTMLButtonElement);
+});
 
 /* ================= 版本滑条 ================= */
 const thumb = $('#slider-thumb')!;
@@ -2364,10 +2635,11 @@ function selectNode(id: string, opts?: { suppressToast?: boolean }) {
 function clearSelection() {
   state.selectedId = '';
   state.refName = null; // 阶段 B · P2：点空白同时退出引用图谱（取消高亮）
-  panel.innerHTML = `<div class="dslw-panel-body"><div class="dslw-empty">在沙盘上点击一个节点，查看它的详情、问题清单与参数</div></div>`;
+  // 无选中内容：收起右侧面板并清空，避免「空壳面板」残留、遮住右上角画布控件
+  panel.classList.remove('is-open');
+  panel.innerHTML = '';
   renderNodes();
   renderConnections(); // 收起埋点
-  panel.classList.add('is-open');
 }
 
 function openSidebar() { $('#sidebar')!.classList.add('is-open'); $('#backdrop')!.classList.add('is-visible'); }
@@ -2391,25 +2663,15 @@ async function init() {
         const meta = await getFeatureMeta(feat);
         currentProjectDir = meta?.source_root || null;
         currentFeature = feat;
+        navSourceEntry = navSource;
         loadProject(navSource.project, true, navSource.rawDsl, true);
         toast(`已加载四层导航 · ${navSource.label}`, 'compass');
         (window as any).__dslwLive = { connected: true, source: navSource.id, feature: currentFeature, projectDir: currentProjectDir };
-        // 把导航源也挂进「数据源」下拉，之后仍可切回后端实时真实 DSL
-        const sel = $('#ds-switch') as HTMLSelectElement;
-        sel.add(new Option(navSource.label, navSource.id));
-        sel.value = navSource.id;
-        // 关键：必须同时挂进 sources 数组 —— 切换处理器是 sources.find(id) 查找的，
-        // 只加下拉 option 不加数组，切到四层导航时会找不到源而静默无响应。
-        sources.push(navSource);
-        // 后端实时「真实 DSL」（含完整 flow/数据名注册表）也挂进下拉 —— 原 conveyor 已下掉，
-        // 来源接线 / 探针 / 运行时契约等依赖 flow 的功能都由它承载；默认仍停在四层导航，
-        // 用户可在「真实 DSL ↔ 四层导航」间切换。
+        // 专业模式数据源（完整真实 DSL，含 flow/数据名注册表）也拉一份挂好 —— 来源接线 / 探针 / 运行时契约依赖 flow；
+        // 两者进同一四层导航管线，仅由「易读/专业」切换按钮在 UI 上呈现。默认停在易读(讲解)。
         try {
           const live = await resolveLiveSource();
-          if (live && !sources.some((s) => s.id === live.source.id)) {
-            sel.add(new Option(live.source.label, live.source.id));
-            sources.push(live.source);
-          }
+          if (live) liveSourceEntry = live.source;
         } catch { /* 忽略：四层导航已可用 */ }
       }
     }
@@ -2419,6 +2681,7 @@ async function init() {
     if (live) {
       currentProjectDir = live.projectDir;
       currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
+      liveSourceEntry = live.source;
       loadProject(live.source.project, true, live.source.rawDsl, true);
       toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
       (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
@@ -2465,7 +2728,47 @@ async function init() {
     contract: structuredClone(state.contract), // 基线契约快照，供版本差异对比
   });
   renderProjectStatus();
+  setupModeToggle();
+  void refreshProjectList(currentFeature ?? undefined); // 项目下拉标记当前 feature，供切换/导入后追踪
   updateSideBadges();
+}
+
+/* —— 「易读(讲解四层导航) / 专业(完整真实 DSL)」模式切换：同一四层导航管线，仅喂入原始数据不同 —— */
+function setupModeToggle() {
+  const wrap = $('#mode-toggle');
+  if (!wrap) return;
+  const btns = wrap.querySelectorAll<HTMLButtonElement>('.dslw-seg-btn');
+  const mark = (m: string) => btns.forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
+  refreshModeToggle(); // 项目切换后由 refreshModeToggle 统一刷新可用态/说明
+  wrap.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.dslw-seg-btn');
+    if (!b || b.disabled) return;
+    const mode = b.dataset.mode;
+    const src = mode === 'readable' ? navSourceEntry : liveSourceEntry;
+    if (!src) { toast(mode === 'readable' ? '讲解导航未就绪' : '完整 DSL 未就绪', 'circle-x'); return; }
+    mark(mode!);
+    if (mode === 'pro' && src.id.startsWith('live:')) {
+      // 专业模式源以 live: 前缀标识真实 feature，供探针真回放定位；projectDir 两源同 feature 不变
+      currentFeature = src.id.slice(5);
+    }
+    (window as any).__dslwLive = { connected: true, source: src.id, feature: currentFeature, projectDir: currentProjectDir };
+    loadProject(src.project, false, src.rawDsl, true);
+    pushLog('data', `${mode === 'readable' ? '易读模式' : '专业模式'}：${src.label}`);
+    // 注意：loadProject 内部已 toast「已切换到…」，这里不再重复提示（修复切换弹两个 tip）
+  });
+}
+
+/* —— 按当前 navSourceEntry/liveSourceEntry 刷新模式按钮的可用态与悬浮说明（项目切换后调用） —— */
+function refreshModeToggle() {
+  const wrap = $('#mode-toggle');
+  if (!wrap) return;
+  wrap.querySelectorAll<HTMLButtonElement>('.dslw-seg-btn').forEach((b) => {
+    const src = b.dataset.mode === 'readable' ? navSourceEntry : liveSourceEntry;
+    b.disabled = !src;
+    b.title = src
+      ? (b.dataset.mode === 'readable' ? '易读模式：LLM 讲解式四层导航（通俗）' : '专业模式：完整真实 DSL（数据流/探针/契约全量）')
+      : (b.dataset.mode === 'readable' ? '讲解导航未就绪（缺 overview/teach）' : '完整 DSL 未就绪');
+  });
 }
 
 /* ================= 验收/自测钩子 =================

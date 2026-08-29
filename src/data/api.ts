@@ -204,6 +204,27 @@ export interface LiveResolve {
 }
 
 /**
+ * 组装指定 feature 的「实时数据源」：拉完整 DSL → normalize 为 IR，
+ * 并附带其代码根目录。失败（后端不可达 / feature 不存在）→ null。
+ */
+export async function resolveLiveSourceFor(feature: string): Promise<LiveResolve | null> {
+  try {
+    const raw = await getFeatureDsl(feature);
+    const project = normalizeProject(raw as any) as IRProject;
+    const meta = await getFeatureMeta(feature);
+    return {
+      source: {
+        id: 'live:' + feature, label: `真实 · ${meta?.title || feature}`, project, isReal: true,
+        rawDsl: raw, // 阶段 B · P0：实时数据源也要携带原始 DSL，加载时当场校验
+      },
+      projectDir: meta?.source_root || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 尝试从后端组装「实时数据源」。成功 → LiveResolve；后端不可达 / 无 feature → null。
  * 取排序第一的 feature 归一化为 IR 项目，作为默认实时项目，并附带其代码根目录。
  */
@@ -212,19 +233,46 @@ export async function resolveLiveSource(): Promise<LiveResolve | null> {
     const metas = await listFeatures();
     const top = pickBestFeature(metas);
     if (!top) return null;
-    const raw = await getFeatureDsl(top.feature);
-    const project = normalizeProject(raw as any) as IRProject;
-    const meta = await getFeatureMeta(top.feature);
-    return {
-      source: {
-        id: 'live:' + top.feature, label: `真实 · ${top.title || top.feature}`, project, isReal: true,
-        rawDsl: raw, // 阶段 B · P0：实时数据源也要携带原始 DSL，加载时当场校验
-      },
-      projectDir: meta?.source_root || null,
-    };
+    return resolveLiveSourceFor(top.feature);
   } catch {
     return null;
   }
+}
+
+/** POST /api/import：本地绝对路径导入（大项目免上传，服务端直接扫描，source_root=真实路径） */
+export async function importProjectFromPath(
+  sourceDir: string,
+  feature?: string,
+): Promise<{ success: boolean; feature: string; html: string; message: string }> {
+  const res = await fetch(API_BASE + '/api/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ source_dir: sourceDir, feature }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
+    throw new Error(msg || `design-canvas import ${res.status} ${res.statusText}`);
+  }
+  return res.json() as Promise<{ success: boolean; feature: string; html: string; message: string }>;
+}
+
+/** POST /api/import：浏览器目录上传导入新项目（服务端落盘 → importProject 建 DSL → renderDsl 注册产物） */
+export async function importProjectFromFiles(
+  files: { path: string; content: string }[],
+  feature?: string,
+): Promise<{ success: boolean; feature: string; html: string; message: string }> {
+  const res = await fetch(API_BASE + '/api/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ files, feature }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
+    throw new Error(msg || `design-canvas import ${res.status} ${res.statusText}`);
+  }
+  return res.json() as Promise<{ success: boolean; feature: string; html: string; message: string }>;
 }
 
 /* ============================================================
@@ -240,7 +288,7 @@ export interface CodeChangeDiff {
 
 export interface CodeChange {
   id: string;
-  kind: 'rename_file' | 'edit_code' | 'dsl_rename';
+  kind: 'rename_file' | 'edit_code' | 'dsl_rename' | 'split_plan';
   project_dir: string;
   label: string;
   summary: string[];
@@ -262,11 +310,14 @@ export async function listChanges(project_dir: string): Promise<CodeChange[]> {
 
 /** POST /api/code/propose：提交变更提案（干跑预览，落为 pending） */
 export async function proposeChange(input: {
-  kind: 'dsl_rename';
+  kind: 'dsl_rename' | 'split_plan';
   project_dir: string;
-  op: { feature: string; oldName: string; newName: string; producer?: string };
+  op: {
+    feature?: string; oldName?: string; newName?: string; producer?: string;
+    file?: string; suggested_name?: string; est_lines?: number;
+  };
   submitter?: string;
-}): Promise<{ success: boolean; change?: CodeChange; error?: string }> {
+}): Promise<{ success: boolean; change?: CodeChange; error?: string; duplicate?: boolean }> {
   const res = await fetch(API_BASE + '/api/code/propose', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -277,8 +328,8 @@ export async function proposeChange(input: {
     try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
     return { success: false, error: msg || `design-canvas propose ${res.status} ${res.statusText}` };
   }
-  const d = await res.json() as { success: boolean; change?: CodeChange };
-  return { success: !!d.success, change: d.change };
+  const d = await res.json() as { success: boolean; change?: CodeChange; duplicate?: boolean };
+  return { success: !!d.success, change: d.change, duplicate: d.duplicate };
 }
 
 async function decide(action: 'approve' | 'reject', project_dir: string, id: string) {
@@ -299,6 +350,15 @@ export function approveChange(project_dir: string, id: string) {
 /** POST /api/code/reject：驳回变更（不写盘） */
 export function rejectChange(project_dir: string, id: string) {
   return decide('reject', project_dir, id);
+}
+
+/** POST /api/reveal-file：在系统文件管理器中定位 source_root 下的某个文件（体检报告路径点开用） */
+export async function revealFile(source_root: string, path: string): Promise<string> {
+  const d = await apiPost<{ success: boolean; revealed?: string; error?: string }>(
+    '/api/reveal-file',
+    { source_root, path },
+  );
+  return d.revealed || '';
 }
 
 /* ============================================================
@@ -422,4 +482,98 @@ export async function saveCanvasNote(feature: string, note: CanvasNote): Promise
   }
   const d = await res.json() as { success?: boolean };
   if (!d.success) throw new Error('批注保存未成功');
+}
+
+/* ============================================================
+   代码体检（前端「代码体检」视图的数据通道）：POST /api/monolith + /api/arch-layer
+   · 都是只读分析（不落盘、不改代码）：巨石体检按行数分档 + 内聚降级；架构分层含层间违规
+   · 失败抛错，由视图层明示原因，绝不伪造体检结果
+   ============================================================ */
+
+async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(API_BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
+    throw new Error(msg || `design-canvas API ${res.status} ${res.statusText} ${path}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+/** 巨石体检的单文件报告（/api/monolith reports[] 项） */
+export interface MonolithFileReport {
+  path: string;
+  lines: number;
+  status: 'ok' | 'warning' | 'critical' | 'cohesive';
+  decl_count: number;
+  communities: Array<{ suggested_name: string; decls: string[]; signatures: string[]; est_lines: number; internal_refs: number }>;
+  suggestion: string;
+}
+
+/** POST /api/monolith：全项目巨石体检（feature 模式，只读） */
+export async function checkMonolith(feature: string, warn_lines: number, crit_lines: number): Promise<{
+  total_files: number;
+  oversized: number;
+  reports: MonolithFileReport[];
+  /** 「大而内聚」文件数（体积大但引用内聚，后端未标红、不进 reports；从 message 解析） */
+  cohesive: number;
+}> {
+  const d = await apiPost<{ success: boolean; total_files: number; oversized: number; reports: MonolithFileReport[]; message?: string }>(
+    '/api/monolith',
+    { feature, warn_lines, crit_lines, flag_cohesive: true },
+  );
+  const m = /另\s*(\d+)\s*个「大而内聚」未标红/.exec(d.message || '');
+  return {
+    total_files: d.total_files,
+    oversized: d.oversized,
+    reports: d.reports || [],
+    cohesive: m ? Number(m[1]) : 0,
+  };
+}
+
+/** 层间依赖违规（/api/arch-layer violations[] 项） */
+export interface LayerViolation {
+  from_file: string;
+  from_layer: string;
+  to_file: string;
+  to_layer: string;
+  via: string;
+}
+
+/** 层间引用矩阵行（from → to 的 import 边计数，不含同层） */
+export interface LayerMatrixRow {
+  from: string;
+  to: string;
+  count: number;
+}
+
+/** 架构分层结果（/api/arch-layer，含层清单/违规/矩阵/局限） */
+export interface ArchLayerResult {
+  feature: string;
+  total_files: number;
+  classified: number;
+  layers: Array<{ id: string; name: string; description: string; color?: string; count?: number }>;
+  violations: LayerViolation[];
+  layer_matrix: LayerMatrixRow[];
+  limitations: string[];
+  message: string;
+}
+
+/** POST /api/arch-layer：架构分层 + 层间违规检测（只读） */
+export async function checkArchLayer(feature: string): Promise<ArchLayerResult> {
+  const d = await apiPost<{ success: boolean } & ArchLayerResult>('/api/arch-layer', { feature, check_violations: true });
+  return {
+    feature: d.feature,
+    total_files: d.total_files,
+    classified: d.classified,
+    layers: d.layers || [],
+    violations: d.violations || [],
+    layer_matrix: d.layer_matrix || [],
+    limitations: d.limitations || [],
+    message: d.message || '',
+  };
 }

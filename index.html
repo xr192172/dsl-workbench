@@ -41,6 +41,9 @@
         <button class="dslw-nav-item" data-nav="contract">
           <i data-lucide="file-diff"></i><span>运行时契约</span><span class="dslw-nav-badge-num">0</span>
         </button>
+        <button class="dslw-nav-item" data-nav="health">
+          <i data-lucide="stethoscope"></i><span>代码体检</span><span class="dslw-nav-badge-num">0</span>
+        </button>
 
         <div class="dslw-nav-divider"></div>
         <div class="dslw-nav-section">当前项目</div>
@@ -48,6 +51,21 @@
         <div class="dslw-project-card">
           <div class="dslw-project-name" id="side-project-name">初始化中…</div>
           <div class="dslw-project-meta"><span id="side-project-status">连接后端中…</span><br>待处理问题: <span id="side-issue-count" style="color:var(--dslw-warning-text);font-weight:600;">0</span></div>
+          <div class="dslw-project-actions">
+            <select class="dslw-project-switch" id="project-switch" title="切换要追踪的 DSL 项目（导入新项目后自动刷新列表）">
+              <option value="">— 选择项目 —</option>
+            </select>
+            <button class="dslw-import-btn" id="import-project-btn" title="从本地文件夹导入新项目（小/中项目）">
+              <i data-lucide="folder-plus"></i><span>导入新项目（选文件夹）</span>
+            </button>
+            <div class="dslw-import-local">
+              <input type="text" id="import-path-input" class="dslw-path-input" spellcheck="false"
+                placeholder="或填本地绝对路径（大项目免上传），如 D:\project_develop\ai-base" title="大项目（几十万文件）请直接填本地绝对路径，服务端直接扫描，免去浏览器上传">
+              <button class="dslw-import-btn dslw-import-btn-solid" id="import-path-btn" title="从本地路径导入并追踪其 DSL">导入路径</button>
+            </div>
+            <input type="file" id="import-dir-input" webkitdirectory multiple hidden>
+          </div>
+          <div class="dslw-import-progress" id="import-progress" hidden></div>
         </div>
 
         <div class="dslw-sidebar-bottom">
@@ -73,7 +91,10 @@
         <div class="dslw-toolbar-left">
           <button class="dslw-menu-btn" id="menu-btn" aria-label="打开菜单"><i data-lucide="menu"></i></button>
           <div class="dslw-ds-switch" id="ds-switch-wrap">
-            <select class="dslw-ds-select" id="ds-switch" aria-label="数据源"></select>
+            <div class="dslw-segmented" id="mode-toggle" title="易读模式：LLM 讲解式四层导航（功能→实现路径→文件，通俗）｜专业模式：完整真实 DSL（数据流/探针/契约全量，零失真）">
+              <button class="dslw-seg-btn active" data-mode="readable">易读</button>
+              <button class="dslw-seg-btn" data-mode="pro">专业</button>
+            </div>
           </div>
           <div class="dslw-breadcrumb" id="breadcrumb">
             <i data-lucide="folder"></i>

@@ -157,6 +157,7 @@ function fileViewOf(step: NavStep, host: string, fileEdges: NavFlowEdge[] = [], 
       x: 0, y: 0, w: CARD_W, h: 72,
       hasPos: false,
       pins: { in: pinNames(fp?.inputs), out: pinNames(fp?.outputs) },
+      file: p,
       panel: filePanel(label, p, ''),
     };
     return n;

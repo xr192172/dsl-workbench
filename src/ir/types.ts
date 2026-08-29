@@ -65,6 +65,8 @@ export interface IRNode {
   // 细分：点进去就是它的子图（"细分展开顶层"）
   children?: IRView;
   panel?: IRPanel;
+  /** 该卡对应的源码文件相对路径（L4 文件视图/真实 DSL 文件节点）→ 供「跳转到文件」在文件管理器中定位 */
+  file?: string;
 }
 
 export interface IREdge {

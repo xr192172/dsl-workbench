@@ -96,6 +96,10 @@ function toIRNode(
   // 面板
   const panel = makePanel(n, sources);
 
+  // 源码文件：semantic.files 里 id 匹配该节点 → 记录相对路径，供卡片「跳转到文件」定位
+  const fileHit = sources.files.find((f) => f.id === n.id);
+  const filePath = fileHit && fileHit.path ? String(fileHit.path) : undefined;
+
   // 状态
   let status: IRStatus = 'ok';
   let statusText = '正常';
@@ -117,6 +121,7 @@ function toIRNode(
     hasPos: n.x !== undefined && n.y !== undefined,
     style: n.style?.bg ? { accent: n.style.bg } : undefined,
     shapes: n.shapes ? { in: n.shapes.in ? JSON.stringify(n.shapes.in, null, 2) : undefined, out: n.shapes.out ? JSON.stringify(n.shapes.out, null, 2) : undefined } : undefined,
+    file: filePath,
     children: n.sub_dsl ? buildSubDsl(n.sub_dsl) : kidsView,
     panel,
   };
