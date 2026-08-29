@@ -1,7 +1,8 @@
 /* ============================================================
    阶段 C · 批注层（Annotation Overlay）
-   在现有画布世界层（#canvas-world）上叠加一个 SVG 覆盖层，提供六件套手绘批注工具：
-   选择 / 抓手 / 高亮笔 / 箭头 / 便签 / 文本。
+   在现有画布世界层（#canvas-world）上叠加一个 SVG 覆盖层，提供手绘批注工具：
+   选择 / 抓手 / 箭头 / 圈注 / 便签 / 文本。
+   · 马克笔已并入便签：便签工具「单击=纯标签，拖拽=圈选+标签」，一套动作一个批注。
    · 数据模型：DSL 顶层 canvas_notes 数组，坐标 = 世界坐标（world px），随 world transform 缩放平移
    · 持久化：真实后端 GET/POST /api/canvas-notes（防抖 800ms）；离线仅内存不落盘
    · 交互隔离：批注模式关闭时覆盖层 pointer-events:none，原画布（拖节点/平移/选中/下钻）完全不受影响
@@ -90,6 +91,8 @@ let editingBox: HTMLTextAreaElement | null = null;
 let tipEl: HTMLDivElement | null = null;              // 悬停提示（跟随鼠标）
 let saveTimer: number | null = null;
 let drawing: { type: 'highlight' | 'arrow' | 'oval'; noteId: string; points: number[][] } | null = null;
+// 便签手势：单击=纯标签；拖拽=圈选+标签（画一个圈，自动附带一张便签，同属一套）
+let stickyGest: { start: [number, number]; pts: number[][]; moved: boolean } | null = null;
 let drag: {
   id: string; group: string | null;
   offX: number; offY: number; anchorX: number; anchorY: number;
@@ -314,10 +317,9 @@ function buildToolbar() {
   const defs: Array<[NoteTool, string, string]> = [
     ['select', 'mouse-pointer-2', '选择'],
     ['hand', 'hand', '抓手（平移）'],
-    ['highlight', 'pen-line', '高亮笔'],
     ['arrow', 'move-up-right', '箭头'],
     ['oval', 'circle', '圈注'],
-    ['sticky', 'sticky-note', '便签'],
+    ['sticky', 'sticky-note', '便签（单击=纯标签，拖拽=圈选+标签）'],
     ['text', 'type', '文本'],
   ];
   for (const [t, ic, label] of defs) {
@@ -477,6 +479,7 @@ function cancelDrawing() {
   drawing = null;
   drag = null;
   pan = null;
+  stickyGest = null;
   if (draft) {
     draft.remove();
     draft = null;
@@ -565,12 +568,16 @@ export function reflowAnchored(): void {
 /* ---------------- 指针交互 ---------------- */
 /** 创建批注时锚定检测：起点落在节点上 → 记该节点 + 相对偏移；空白 → 不锚定（绝对坐标） */
 function anchorAt(wx: number, wy: number): { nodeId: string; ox: number; oy: number } | undefined {
+  return anchorFor([wx, wy], [wx, wy]);
+}
+/** 锚定：用 hit 点做命中检测（决定锚哪个节点），偏移按 base 点记录（与 reflow 的 noteBase=points[0] 一致） */
+function anchorFor(base: [number, number], hit: [number, number]): { nodeId: string; ox: number; oy: number } | undefined {
   if (!host.hitNode || !host.nodePos) return undefined;
-  const nodeId = host.hitNode(wx, wy);
+  const nodeId = host.hitNode(hit[0], hit[1]);
   if (!nodeId) return undefined;
   const p = host.nodePos(nodeId);
   if (!p) return undefined;
-  return { nodeId, ox: Math.round(wx - p.x), oy: Math.round(wy - p.y) };
+  return { nodeId, ox: Math.round(base[0] - p.x), oy: Math.round(base[1] - p.y) };
 }
 
 function onSvgPointerDown(e: PointerEvent) {
@@ -623,13 +630,20 @@ function onSvgPointerDown(e: PointerEvent) {
     showDraft();
     return;
   }
-  if (tool === 'sticky' || tool === 'text') {
+  if (tool === 'sticky') {
+    e.preventDefault();
+    // 便签手势：按下记录起点，松开时按「是否拖出圈」区分纯标签 / 圈选+标签
+    stickyGest = { start: wpt, pts: [wpt], moved: false };
+    svg.setPointerCapture(e.pointerId);
+    return;
+  }
+  if (tool === 'text') {
     e.preventDefault();
     const id = uid();
     notes.push({
-      id, type: tool,
+      id, type: 'text',
       x: Math.round(wpt[0]), y: Math.round(wpt[1]),
-      w: 160, h: tool === 'sticky' ? 104 : 40,
+      w: 160, h: 40,
       text: '', groupId: currentGroupId ?? undefined,
       anchor: anchorAt(wpt[0], wpt[1]),
       color, created: new Date().toISOString(),
@@ -673,6 +687,16 @@ function onSvgPointerMove(e: PointerEvent) {
     renderNotes();
     return;
   }
+  if (stickyGest) {
+    const wpt = toWorld(e);
+    if (Math.hypot(wpt[0] - stickyGest.start[0], wpt[1] - stickyGest.start[1]) > 6) stickyGest.moved = true;
+    if (stickyGest.moved) {
+      stickyGest.pts.length = 1;
+      stickyGest.pts.push(wpt);
+      updateStickyDraft();
+    }
+    return;
+  }
   if (drawing) {
     const wpt = toWorld(e);
     const pts = drawing.points;
@@ -704,6 +728,80 @@ function onSvgPointerUp() {
     scheduleSave();
     return;
   }
+  if (stickyGest) {
+    const g = stickyGest;
+    stickyGest = null;
+    if (draft) {
+      draft.remove();
+      draft = null;
+    }
+    const start = g.start;
+    if (!g.moved) {
+      // 纯标签：单击贴一张便签
+      const id = uid();
+      notes.push({
+        id, type: 'sticky',
+        x: Math.round(start[0]), y: Math.round(start[1]),
+        w: 160, h: 104, text: '',
+        groupId: currentGroupId ?? undefined,
+        anchor: anchorAt(start[0], start[1]),
+        color, created: new Date().toISOString(),
+      });
+      selectedId = id;
+      selectedGroup = currentGroupId;
+      renderNotes();
+      beginEdit(id);
+    } else {
+      const pts = g.pts;
+      const [cx, cy] = pts[0];
+      const [ex, ey] = pts[pts.length - 1] || pts[0];
+      const rx = Math.abs(ex - cx), ry = Math.abs(ey - cy);
+      const gid = currentGroupId ?? undefined;
+      if (rx < 8 || ry < 8) {
+        // 圈太小退化为纯便签
+        const id = uid();
+        notes.push({
+          id, type: 'sticky',
+          x: Math.round(start[0]), y: Math.round(start[1]),
+          w: 160, h: 104, text: '',
+          groupId: gid,
+          anchor: anchorAt(start[0], start[1]),
+          color, created: new Date().toISOString(),
+        });
+        selectedId = id;
+        selectedGroup = currentGroupId;
+        renderNotes();
+        beginEdit(id);
+        scheduleSave();
+        return;
+      }
+      // 圈选+标签：画一个圈 + 自动在圈下方附带一张便签（同属一套，整体锚定/拖动/删除）
+      const ovalId = uid();
+      notes.push({
+        id: ovalId, type: 'oval',
+        points: [[cx, cy], [ex, ey]],
+        groupId: gid,
+        anchor: anchorFor([cx, cy], [cx, cy]),
+        color, strokeWidth: 2.5, created: new Date().toISOString(),
+      });
+      const stId = uid();
+      const sx = Math.round(cx - 80);
+      const sy = Math.round(cy + ry + 14);
+      notes.push({
+        id: stId, type: 'sticky',
+        x: sx, y: sy, w: 160, h: 104, text: '',
+        groupId: gid,
+        anchor: anchorFor([sx, sy], [sx, sy]),
+        color, created: new Date().toISOString(),
+      });
+      selectedId = stId;
+      selectedGroup = currentGroupId;
+      renderNotes();
+      beginEdit(stId);
+    }
+    scheduleSave();
+    return;
+  }
   if (drawing) {
     const d = drawing;
     drawing = null;
@@ -724,6 +822,18 @@ function onSvgPointerUp() {
         if (selectedId === n.id) selectedId = null;
       } else {
         n.points = pts;
+        // 区域型笔迹（高亮/圈注）：起点可能在节点外导致未锚定，画完后按包围盒中心做命中检测补锚定，
+        // 偏移仍按起点 points[0] 记录，与 reflow 的基准点一致 → 整条笔迹随锚定节点移动/重排
+        if ((d.type === 'highlight' || d.type === 'oval') && pts.length >= 2) {
+          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+          for (const [px, py] of pts) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+          n.anchor = anchorFor([pts[0][0], pts[0][1]], [(minX + maxX) / 2, (minY + maxY) / 2]);
+        }
       }
     }
     renderNotes();
@@ -739,6 +849,27 @@ function startPan(e: PointerEvent) {
     moved: false,
   };
   svg.setPointerCapture(e.pointerId);
+}
+
+function updateStickyDraft() {
+  if (!stickyGest) return;
+  if (!draft || draft.tagName !== 'ellipse' || draft.id !== 'note-draft') {
+    if (draft) draft.remove();
+    draft = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+    draft.id = 'note-draft';
+    draft.style.opacity = '0.65';
+    draft.setAttribute('stroke', color);
+    draft.setAttribute('stroke-width', '2.5');
+    draft.setAttribute('stroke-dasharray', '7 5');
+    draft.setAttribute('fill', 'none');
+    svg.appendChild(draft);
+  }
+  const [cx, cy] = stickyGest.pts[0];
+  const [ex, ey] = stickyGest.pts[stickyGest.pts.length - 1] || stickyGest.pts[0];
+  draft.setAttribute('cx', String(cx));
+  draft.setAttribute('cy', String(cy));
+  draft.setAttribute('rx', String(Math.abs(ex - cx)));
+  draft.setAttribute('ry', String(Math.abs(ey - cy)));
 }
 
 function showDraft() {

@@ -10,11 +10,12 @@ import { createIcons, icons as lucideIcons } from 'lucide';
 import type {
   IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
 } from './ir/types';
-import { sources } from './data/sources';
+import { sources, resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, listChanges, approveChange, rejectChange, proposeChange, traceExec } from './data/api';
+import { resolveLiveSource, listFeatures, getFeatureMeta, listChanges, approveChange, rejectChange, proposeChange, traceExec } from './data/api';
 import type { TraceStep } from './data/api';
 import type { CodeChange } from './data/api';
+import type { DataSource } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
 import {
@@ -129,20 +130,38 @@ function viewW() { return currentView().width; }
 function viewH() { return currentView().height; }
 
 /* ================= 连线：贝塞尔路径 ================= */
-function nodeCenter(n: IRNode) {
-  return { x: n.x, y: n.y + (state.heights.get(n.id) ?? n.h) / 2 };
-}
+/** 端点锚点按节点相对几何选择：左右排列 →「源右缘 → 目标左缘」的水平线；
+ *  上下排列（x 范围重叠）→「源底缘 → 目标顶缘」的垂直线。
+ *  避免旧版「两个端点都取节点左缘中点」——多条边从同一方框左侧进出、视觉挤成一团。 */
 function edgePath(e: IREdge): string {
   const byId = new Map(currentView().nodes.map((n) => [n.id, n]));
-  const a = nodeCenter(byId.get(e.from)!);
-  const b = nodeCenter(byId.get(e.to)!);
-  const dx = Math.max(24, Math.min(60, (b.x - a.x) * 0.5));
-  return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
+  const na = byId.get(e.from)!;
+  const nb = byId.get(e.to)!;
+  const wA = Math.min(na.w, 240), wB = Math.min(nb.w, 240);
+  const hA = state.heights.get(na.id) ?? na.h;
+  const hB = state.heights.get(nb.id) ?? nb.h;
+  const cyA = na.y + hA / 2, cyB = nb.y + hB / 2;
+  // 两节点 x 范围是否重叠：重叠 → 上下相邻（垂直锚点）；不重叠 → 左右相邻（水平锚点）
+  const xOverlap = nb.x < na.x + wA && na.x < nb.x + wB;
+  let ax: number, ay: number, bx: number, by: number;
+  if (!xOverlap && nb.x + wB / 2 >= na.x + wA / 2) {
+    ax = na.x + wA; ay = cyA; bx = nb.x; by = cyB;          // 目标在右：源右缘 → 目标左缘
+  } else if (!xOverlap) {
+    ax = na.x; ay = cyA; bx = nb.x + wB; by = cyB;          // 目标在左（回流）：源左缘 → 目标右缘
+  } else if (nb.y >= na.y + hA) {
+    ax = na.x + wA / 2; ay = na.y + hA; bx = nb.x + wB / 2; by = nb.y; // 目标在下：源底缘 → 目标顶缘
+  } else {
+    ax = na.x + wA / 2; ay = na.y; bx = nb.x + wB / 2; by = nb.y + hB; // 目标在上：源顶缘 → 目标底缘
+  }
+  const dx = Math.max(20, Math.min(50, Math.abs(bx - ax) * 0.5));
+  return `M${ax},${ay} C${ax + dx},${ay} ${bx - dx},${by} ${bx},${by}`;
 }
 /* ================= V2 · 免连线数据流 ==============
    不再把功能间交叉线画满底图；依赖靠"数据名匹配"隐式接上。
    想深究才"埋点"：选中某节点时，才亮起它的来源(入边)与去向(出边)。
-   contains（树结构）不进 edges，始终干净。================= */
+   contains（树结构）不进 edges，始终干净。
+   —— showEdges 例外（L3 实现路径 / L4 文件视图）：默认画出全部数据流边，
+   让管线承接 / 文件产出-消费一眼可见；轻量顺序边（light）只保证流水线视觉连续。===== */
 function renderConnections() {
   const v = currentView();
   connectionsSvg.setAttribute('width', String(v.width));
@@ -152,21 +171,31 @@ function renderConnections() {
     <marker id="arr-active" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="var(--dslw-connection-active)"/></marker>
   </defs>`;
   let paths = '';
-  if (state.selectedId && byId.get(state.selectedId)) {
-    v.edges.forEach((e) => {
-      const from = byId.get(e.from), to = byId.get(e.to);
-      if (!from || !to) return;
-      const isIn = e.to === state.selectedId;    // 来源（实线高亮）
-      const isOut = e.from === state.selectedId; // 去向（虚线淡显）
-      if (!isIn && !isOut) return;
-      // 阶段 B · P0：DSL 校验命中的边（悬空 from/to）用红色虚线警示
-      const valErr = state.validation?.edgeErrs.get(e.id);
-      paths += `<path class="flow-reveal ${isIn ? 'in' : 'out'}${valErr ? ' flow-reveal-invalid' : ''}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
-    });
-  }
   // 阶段 B · P2 引用图谱：数据名模式亮起该数据名的「产出 → 消费」flow 边（橙/蓝实线带箭头）
   const refD = refData();
-  if (refD) {
+  if (v.showEdges) {
+    // L3/L4 流水线/文件视图：默认画出所有数据流边（免连线设计的例外）
+    v.edges.forEach((e) => {
+      if (e.kind === 'contains') return;
+      const from = byId.get(e.from), to = byId.get(e.to);
+      if (!from || !to || from === to) return;
+      if (e.light) {
+        // 轻量顺序边：细灰虚线、无箭头，只表达「第 i 步 → 第 i+1 步」的顺序承接
+        paths += `<path class="conn-seq" d="${edgePath(e)}"/>`;
+        return;
+      }
+      const isSelected = e.from === state.selectedId || e.to === state.selectedId;
+      const cls = 'conn-flow' + (isSelected ? ' sel' : '');
+      paths += `<path class="${cls}" d="${edgePath(e)}" marker-end="url(#arr-active)"/>`;
+      // 数据名标签：挂在边中点，带白描边避免被底图吃掉
+      if (e.label) {
+        const mx = (from.x + to.x) / 2;
+        const my = (from.y + (state.heights.get(from.id) ?? from.h) / 2 + to.y + (state.heights.get(to.id) ?? to.h) / 2) / 2;
+        const label = esc(e.label).replace(/^共件·/, '共件·').slice(0, 22);
+        paths += `<text class="conn-label${isSelected ? ' sel' : ''}" x="${mx}" y="${my - 4}" text-anchor="middle">${label}</text>`;
+      }
+    });
+  } else if (refD) {
     const ids = new Set([refD.producer.id, ...refD.consumers.map((c) => c.id)]);
     v.edges.forEach((e) => {
       if (!ids.has(e.from) || !ids.has(e.to)) return;
@@ -241,6 +270,8 @@ function iconFor(n: IRNode): string {
     host: 'server', data: 'database', store: 'database', stage: 'workflow',
     scanner: 'scan', generator: 'wand-2', processor: 'cpu', writer: 'pen-tool',
     detector: 'search', review: 'clipboard-check', output: 'package', roller: 'conveyor',
+    // 四层下钻导航（adapter/nav）角色
+    intro: 'sparkles', feature: 'puzzle', step: 'workflow', file: 'file-text',
   };
   return map[n.role] || map[n.type] || iconByLabel(n.label) || 'square';
 }
@@ -747,7 +778,19 @@ function runContractDiff() {
 }
 
 /* ================= 沙盘节点 ================= */
-function nodeHtml(n: IRNode): string {
+/** 选中节点的上下游一度邻居（免画线高亮：入=蓝 出=红；仅数据流边，树结构 contains 不计） */
+function flowHlSets(): { in: Set<string>; out: Set<string> } {
+  const sIn = new Set<string>(), sOut = new Set<string>();
+  const sel = state.selectedId;
+  if (!sel) return { in: sIn, out: sOut };
+  for (const e of currentView().edges) {
+    if (e.kind === 'contains') continue; // 树结构不算数据流
+    if (e.to === sel) sIn.add(e.from);
+    if (e.from === sel) sOut.add(e.to);
+  }
+  return { in: sIn, out: sOut };
+}
+function nodeHtml(n: IRNode, hl?: { in: Set<string>; out: Set<string> }): string {
   const sel = n.id === state.selectedId ? 'selected' : '';
   // 阶段 B · P2 引用图谱：数据名模式标注「定义(产出者)/引用(消费方)」节点高亮
   const refD = refData();
@@ -761,6 +804,13 @@ function nodeHtml(n: IRNode): string {
       : refD.consumers.some((c) => c.id === n.id)
         ? `<span class="dslw-node-refbadge use" title="引用数据名「${esc(refD.name)}」"><i data-lucide="git-fork"></i>引用</span>`
         : '')
+    : '';
+  // ①.7 免画线高亮（画线方案改版）：选中节点 → 上游一度染蓝、下游一度染红；有连线才虚化无关节点
+  const hlIn = hl?.in.has(n.id) ?? false;
+  const hlOut = hl?.out.has(n.id) ?? false;
+  const hasHl = (hl?.in.size ?? 0) + (hl?.out.size ?? 0) > 0;
+  const hlCls = n.id !== state.selectedId
+    ? (hlIn ? ' dslw-node-hl-in' : hlOut ? ' dslw-node-hl-out' : hasHl ? ' dslw-node-hl-dim' : '')
     : '';
   // 阶段 B · P0：DSL 校验命中的节点当场标红（schema 错误 / 悬空引用 / 锚定断裂）
   const valErrs = state.validation?.nodeErrs.get(n.id) || [];
@@ -792,6 +842,14 @@ function nodeHtml(n: IRNode): string {
   const shapeTag = (sh.in || sh.out)
     ? `<div class="dslw-node-shapes">${sh.in ? `<span class="dslw-node-shape in" title="输入形状"><i data-lucide="arrow-down-right"></i>${esc(sh.in)}</span>` : ''}${sh.out ? `<span class="dslw-node-shape out" title="输出形状"><i data-lucide="arrow-up-right"></i>${esc(sh.out)}</span>` : ''}</div>`
     : '';
+  // ①.5 出边/入边针脚：L3 实现路径步骤卡「吃什么/吐什么」（契约投影数据形态，非编造）
+  const pinsTag = (n.pins && (n.pins.in?.length || n.pins.out?.length))
+    ? `<div class="dslw-node-pins">${n.pins.in?.length ? `<span class="dslw-node-pin in" title="入边：这步吃什么"><i data-lucide="log-in"></i>${esc(n.pins.in.join('、'))}</span>` : ''}${n.pins.out?.length ? `<span class="dslw-node-pin out" title="出边：这步吐什么"><i data-lucide="log-out"></i>${esc(n.pins.out.join('、'))}</span>` : ''}</div>`
+    : '';
+  // ①.6 管线缺口（二期）：这步入/出在本功能内无法闭环 → 疑漏一步（卡右上角警示角标）
+  const gapsTag = (n.gaps?.length ?? 0) > 0
+    ? `<span class="dslw-node-gapbadge" title="${esc(n.gaps!.map((g) => g.msg).join('\n'))}"><i data-lucide="unlink"></i>疑漏步</span>`
+    : '';
   // ② 局部埋点：有探针的卡显示被动徽标；选中卡显示可操作的 埋/拔 动作（卡片选点埋点）
   //    节点有 DSL 校验错误时隐藏探针徽标 —— 两个角标同角落，校验错误更紧急
   const probe = probeOf(n.id);
@@ -816,25 +874,30 @@ function nodeHtml(n: IRNode): string {
         ${ce.events.some((e) => e.outcome !== 'ok') ? `<span class="bug">轨迹异常</span>` : ''}
       </div>`
     : '';
-  return `<div class="dslw-node ${sel}${refCls}${valErrs.length ? ' dslw-node-invalid' : ''}" data-id="${n.id}"${style}>
+  // 角色标签中文化（四层下钻导航角色：intro/feature/step/file 不再裸显英文）
+  const ROLE_ZH: Record<string, string> = { intro: '软件介绍', feature: '功能', step: '步骤', file: '文件' };
+  return `<div class="dslw-node ${sel}${hlCls}${refCls}${valErrs.length ? ' dslw-node-invalid' : ''}" data-id="${n.id}"${style}>
     ${accentBar}
     <span class="dslw-node-port in"></span>
     <span class="dslw-node-port out"></span>
     ${refBadge}
     ${valBadge}
+    ${gapsTag}
     ${bugBadge}
     ${probeBadge}
     <div class="dslw-node-status"><span class="dslw-status-dot ${statusKindOf[n.status]}"></span><span class="dslw-status-text ${statusKindOf[n.status]}${n.status === 'focus' ? ' focus-text' : ''}">${n.statusText}</span></div>
     <div class="dslw-node-title-row"><div class="dslw-node-icon"><i data-lucide="${iconFor(n)}"></i></div><div class="dslw-node-name">${esc(n.label)}</div></div>
-    <div class="dslw-node-desc"><span class="dslw-node-role">${esc(n.role)}</span>${esc(n.panel?.subtitle || n.statusText)}</div>
+    <div class="dslw-node-desc"><span class="dslw-node-role">${esc(ROLE_ZH[n.role] || n.role)}</span>${esc(n.panel?.subtitle || n.statusText)}</div>
     ${flowChips}
     ${shapeTag}
+    ${pinsTag}
     ${rtChip}
     <div class="dslw-node-footer">${drill}${probeAction}</div>
   </div>`;
 }
 function renderNodes() {
-  nodesLayer.innerHTML = currentView().nodes.map((n) => nodeHtml(n)).join('');
+  const hl = flowHlSets();
+  nodesLayer.innerHTML = currentView().nodes.map((n) => nodeHtml(n, hl)).join('');
   icons();
   measureHeights();
   avoidVerticalOverlap();
@@ -2200,18 +2263,41 @@ function closeSidebar() { $('#sidebar')!.classList.remove('is-open'); $('#backdr
 /* ================= 初始化 ================= */
 async function init() {
   bindStatic();
-  // M1 · 吃 API：优先从 design-canvas 后端拉实时 DSL，失败回退本地快照（不黑屏）
-  const live = await resolveLiveSource();
-  if (live) {
-    currentProjectDir = live.projectDir;
-    currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
-    loadProject(live.source.project, true, live.source.rawDsl, true);
-    toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
-    (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
-  } else {
-    loadProject(sources[0].project, true, sources[0].rawDsl, true);
-    toast('未连接 design-canvas API，已用本地快照', 'info');
-    (window as any).__dslwLive = { connected: false };
+  // M1 · 四层下钻导航优先：拉后端 overview + mind-map-teach（这是什么软件→功能→实现路径→文件），
+  // 首页默认展示「软件介绍」根层，逐级下钻到功能/路径/文件。失败回退实时 DSL → 本地快照（不黑屏）。
+  let navSource: DataSource | null = null;
+  try {
+    const metas = await listFeatures();
+    if (metas.length) {
+      const feat = metas[0].feature;
+      navSource = await resolveNavSource(feat);
+      if (navSource) {
+        const meta = await getFeatureMeta(feat);
+        currentProjectDir = meta?.source_root || null;
+        currentFeature = feat;
+        loadProject(navSource.project, true, navSource.rawDsl, true);
+        toast(`已加载四层导航 · ${navSource.label}`, 'compass');
+        (window as any).__dslwLive = { connected: true, source: navSource.id, feature: currentFeature, projectDir: currentProjectDir };
+        // 把导航源也挂进「数据源」下拉，之后仍可切回真实 DSL / 骨架
+        const sel = $('#ds-switch') as HTMLSelectElement;
+        sel.add(new Option(navSource.label, navSource.id));
+        sel.value = navSource.id;
+      }
+    }
+  } catch { /* 后端不可达：忽略，走实时/本地回退 */ }
+  if (!navSource) {
+    const live = await resolveLiveSource();
+    if (live) {
+      currentProjectDir = live.projectDir;
+      currentFeature = live.source.id.startsWith('live:') ? live.source.id.slice(5) : null;
+      loadProject(live.source.project, true, live.source.rawDsl, true);
+      toast(`已连接 design-canvas API · ${live.source.label}`, 'database');
+      (window as any).__dslwLive = { connected: true, source: live.source.id, feature: currentFeature, projectDir: live.projectDir };
+    } else {
+      loadProject(sources[0].project, true, sources[0].rawDsl, true);
+      toast('未连接 design-canvas API，已用本地快照', 'info');
+      (window as any).__dslwLive = { connected: false };
+    }
   }
   // 阶段 C · 批注层：挂载 SVG 覆盖层（world 内 z 轴最高、默认 pointer-events:none），
   // 真实后端则加载该 feature 的 canvas_notes；离线仅内存

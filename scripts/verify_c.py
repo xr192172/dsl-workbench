@@ -227,6 +227,40 @@ with sync_playwright() as p:
     print("8.5 after drag: node", (pos1["x"], pos1["y"]), "sticky", (anch2["x"], anch2["y"]), "offset", off)
     assert abs(off[0] - a["ox"]) <= 2 and abs(off[1] - a["oy"]) <= 2, "锚定批注未跟随节点移动"
     print("8.5 PASS: 锚定批注精确跟随节点")
+    # Phase 8.6 · 马克笔锚定跟随：高亮从节点外（上方/下方空白）起笔、笔迹中心落在节点内 → 补锚定，拖节点后整条笔迹跟随
+    page.click('.dslw-note-tool[data-tool="highlight"]')
+    page.wait_for_timeout(150)
+    hsvg = svg_rect(page)
+    hbb = page.locator(".dslw-node").first.bounding_box()
+    node_id2 = page.evaluate("() => document.querySelector('.dslw-node').dataset.id")
+    cx2, cy2 = hbb["x"] + hbb["width"] / 2, hbb["y"] + hbb["height"] / 2
+    # 竖直笔迹：节点上方空白起笔 → 穿过节点中心 → 节点下方空白收笔（两端都在节点外，中心在节点内）
+    draw(page, [(cx2, hsvg["y"] + 20), (cx2, hsvg["y"] + hsvg["h"] - 20)])
+    page.wait_for_timeout(300)
+    hl = [x for x in notes(page) if x["type"] == "highlight" and x.get("anchor")]
+    print("8.6 anchored highlights:", len(hl), "| new:", hl[-1].get("anchor") if hl else None)
+    assert hl and hl[-1]["anchor"]["nodeId"] == node_id2, "马克笔从节点外起笔未补锚定"
+    a6 = hl[-1]["anchor"]
+    p6 = hl[-1]["points"][0]
+    # 切回选择工具（SVG 透传空白区）→ 再拖一次节点
+    page.click('.dslw-note-tool[data-tool="select"]')
+    page.wait_for_timeout(150)
+    posA = page.evaluate(f"() => window.__dslwContract.state.pos.get('{node_id2}')")
+    hbb3 = page.locator(".dslw-node").first.bounding_box()
+    page.mouse.move(hbb3["x"] + 12, hbb3["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(hbb3["x"] + 162, hbb3["y"] + 92, steps=8)
+    page.wait_for_timeout(150)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    posB = page.evaluate(f"() => window.__dslwContract.state.pos.get('{node_id2}')")
+    hl2 = [x for x in notes(page) if x["type"] == "highlight" and x.get("anchor")][-1]
+    p62 = hl2["points"][0]
+    dnode = (posB["x"] - posA["x"], posB["y"] - posA["y"])
+    dhl = (p62[0] - p6[0], p62[1] - p6[1])
+    print("8.6 after drag: node", dnode, "highlight", dhl)
+    assert abs(dhl[0] - dnode[0]) <= 2 and abs(dhl[1] - dnode[1]) <= 2, "马克笔笔迹未随节点移动"
+    print("8.6 PASS: 马克笔笔迹精确跟随节点")
     page.click("#note-toggle")  # 退出批注层
     page.wait_for_timeout(200)
 

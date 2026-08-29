@@ -321,6 +321,17 @@ button { font-family: inherit; }
   50% { box-shadow: var(--dslw-shadow-sm), 0 0 0 6px rgba(37, 99, 235, 0); }
 }
 
+/* 免画线数据流高亮（画线方案改版）：选中节点 → 上游一度染蓝 / 下游一度染红，无关节点轻度虚化 */
+.dslw-node-hl-in {
+  border-color: var(--dslw-info) !important; border-width: 2px;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18), var(--dslw-shadow);
+}
+.dslw-node-hl-out {
+  border-color: var(--dslw-destructive) !important; border-width: 2px;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18), var(--dslw-shadow);
+}
+.dslw-node-hl-dim { opacity: 0.38; }
+
 .dslw-node-port {
   position: absolute; width: 10px; height: 10px; border-radius: 50%;
   background: #fff; border: 2px solid var(--dslw-connection);
@@ -841,6 +852,29 @@ button { font-family: inherit; }
 .dslw-connections path.flow-reveal.out {
   stroke-dasharray: 5 5; opacity: 0.5; animation: none;
 }
+/* showEdges 视图（L3 实现路径 / L4 文件视图）默认画出的数据流边：
+   数据流是流水线的「真连线」——品牌蓝实线 + 箭头 + 标签，一眼可见；选中强调更深 */
+.dslw-connections path.conn-flow {
+  fill: none; stroke: var(--dslw-brand); stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; opacity: 0.95;
+}
+.dslw-connections path.conn-flow.sel {
+  stroke: var(--dslw-connection-active); stroke-width: 2.6; opacity: 1;
+}
+/* 轻量顺序承接边（L3 相邻步无数据边时的兜底）：中灰虚线、细箭头，表达步骤先后。
+   比数据流边弱，但不能弱到看不见——提升对比度，让流水线读起来连续、不误判孤立 */
+.dslw-connections path.conn-seq {
+  fill: none; stroke: #52525b; stroke-width: 1.6;
+  stroke-dasharray: 4 6; opacity: 0.8;
+  marker-end: url(#arr-active);
+}
+.dslw-connections .conn-label {
+  font: 500 10px var(--dslw-font-mono, monospace);
+  fill: var(--dslw-muted-foreground); paint-order: stroke;
+  stroke: var(--dslw-canvas-bg, #fff); stroke-width: 3px; stroke-linejoin: round;
+  opacity: 0.85; pointer-events: none;
+}
+.dslw-connections .conn-label.sel { fill: var(--dslw-connection-active); opacity: 1; }
 /* 节点卡片上的数据名 chips（连线换成名字） */
 .dslw-node-flow {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;
@@ -1210,6 +1244,26 @@ button { font-family: inherit; }
 .dslw-node-shape.in { border-left: 3px solid var(--dslw-info); }
 .dslw-node-shape.out { border-left: 3px solid var(--dslw-brand); }
 
+/* ①.5 出边/入边针脚（L3 实现路径步骤卡：吃什么/吐什么，契约投影非编造） */
+.dslw-node-pins {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 8px;
+}
+.dslw-node-pin {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
+  font-size: 10px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  font-family: var(--dslw-font-mono); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.dslw-node-pin svg { width: 11px; height: 11px; flex-shrink: 0; }
+.dslw-node-pin.in {
+  color: var(--dslw-info); background: color-mix(in srgb, var(--dslw-info) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dslw-info) 28%, transparent);
+}
+.dslw-node-pin.out {
+  color: var(--dslw-brand); background: color-mix(in srgb, var(--dslw-brand) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dslw-brand) 28%, transparent);
+}
+
 /* ③ 运行时契约芯片：这张卡"实时跑什么"（静态基线 + 探针观测回写），可悬停看入/出数据名 */
 .dslw-node-rt {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;
@@ -1316,6 +1370,18 @@ button { font-family: inherit; }
   font-family: var(--dslw-font-mono); cursor: default;
 }
 .dslw-node-valbadge svg { width: 10px; height: 10px; }
+
+/* 管线缺口角标（二期）：步骤的入/出在本功能内无法闭环 → 疑漏一步（琥珀警示） */
+.dslw-node-gapbadge {
+  position: absolute; top: 8px; right: 8px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  background: var(--dslw-warning-subtle, #fffbeb); color: var(--dslw-warning-text, #b45309);
+  border: 1px solid var(--dslw-warning-border, #fde68a);
+  box-shadow: 0 1px 5px rgba(245, 158, 11, 0.35);
+  font-family: var(--dslw-font-mono); cursor: default;
+}
+.dslw-node-gapbadge svg { width: 10px; height: 10px; }
 
 /* 校验命中的边：红色虚线 + 红色箭头，警示悬空引用 */
 .dslw-connections path.flow-reveal-invalid {
@@ -1527,7 +1593,7 @@ button { font-family: inherit; }
 
 #note-draft { pointer-events: none; }
 
-/* 左上角迷你悬浮工具栏 */
+/* 左上角迷你悬浮工具栏（仅批注层开启时显示：hidden 需显式压过 display:flex） */
 .dslw-note-toolbar {
   position: absolute; top: 44px; left: 16px; z-index: 40;
   display: flex; flex-direction: column; gap: 6px; align-items: stretch;
@@ -1535,6 +1601,7 @@ button { font-family: inherit; }
   background: #fff; border: 1px solid var(--dslw-border); border-radius: 10px;
   box-shadow: var(--dslw-shadow); padding: 6px;
 }
+.dslw-note-toolbar[hidden] { display: none; }
 .dslw-note-tools { display: flex; flex-direction: column; gap: 2px; }
 .dslw-note-tool {
   width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;

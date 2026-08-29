@@ -39,6 +39,131 @@ export async function getFeatureDsl(feature: string): Promise<unknown> {
   return api('/api/feature-dsl?feature=' + encodeURIComponent(feature));
 }
 
+/* ============================================================
+   四层下钻导航数据：软件介绍（overview）+ 科普导图（mind-map teach）
+   overview   → L1 这是什么软件（summary）+ 功能树（mind_map）
+   mind-map-teach → L3 实现路径（feature → stepgroup/step → 涉及文件）
+   ============================================================ */
+
+export interface NavSummary {
+  one_liner: string;
+  brief: string;
+  mode: 'llm' | 'rule';
+}
+
+export interface NavPin {
+  /** 数据形态人话名（如 文本 / 功能树 / rule） */
+  n: string;
+  /** 来源类型简写（如 string / RulePredicate / : boolean） */
+  t: string;
+}
+
+export interface NavStep {
+  title: string;
+  detail: string;
+  involves?: string[];
+  /** 入边针脚：这步吃什么数据（契约投影自涉及文件 API 签名，非编造） */
+  inputs?: NavPin[];
+  /** 出边针脚：这步吐什么数据 */
+  outputs?: NavPin[];
+  /** 逐文件针脚（L4 文件视图用）：每个涉及文件各自「吃什么/吐什么」（单文件契约投影） */
+  filePins?: { path: string; inputs?: NavPin[]; outputs?: NavPin[] }[];
+}
+
+export interface NavNode {
+  id: string;
+  label: string;
+  description?: string;
+  kind: string;
+  meta?: {
+    files?: number;
+    involves?: string[];
+    storyboard?: string;
+    pending?: boolean;
+    /** 步骤节点（kind=step）的出边/入边针脚（契约投影数据形态） */
+    inputs?: NavPin[];
+    outputs?: NavPin[];
+    /** 逐文件针脚（kind=step 挂载，L4 文件视图用：每个涉及文件单独投影「吃什么/吐什么」） */
+    filePins?: { path: string; inputs?: NavPin[]; outputs?: NavPin[] }[];
+    /** 管线缺口（stepgroup 挂载，二期：后端按数据形态名保守推导的跨步骤断点 → 疑漏一步） */
+    gaps?: NavGap[];
+    /** 跨步骤数据流边（stepgroup 挂载，后端推导：输出身份 == 后续步骤输入身份才连） */
+    flowEdges?: NavFlowEdge[];
+    /** 文件级数据流边（stepgroup 挂载，L4 文件视图高亮用：功能内文件「产出→消费」，唯一产出者保守连线） */
+    fileEdges?: NavFlowEdge[];
+    /** 跨功能数据流边（根节点挂载，L2 功能介绍视图高亮用：唯一产出功能 → 消费功能） */
+    crossEdges?: NavCrossEdge[];
+  };
+  steps?: NavStep[];
+  children?: NavNode[];
+}
+
+/** 管线缺口：某步入/出无法在本功能内闭环 → 管线可能漏了一步 / 该步投影失败 */
+export interface NavGap {
+  /** 步骤节点 id（如 f3:2），也可用 seq 定位 */
+  step?: string;
+  /** 步骤顺序号（0 起） */
+  seq?: number;
+  kind: 'in_missing' | 'out_missing' | 'in_no_source' | 'out_no_consumer';
+  /** 相关数据形态名（in_no_source / out_no_consumer 时） */
+  data?: string;
+  /** 人话说明（管线可能漏了什么） */
+  msg: string;
+}
+
+/** 跨步骤数据流边：from → to 为步骤节点 id，data 为流转的数据形态名 */
+export interface NavFlowEdge {
+  from: string;
+  to: string;
+  data: string;
+}
+
+/** 跨功能数据流边（L2 功能介绍视图高亮用）：from → to 为功能节点 id，data 为流转的数据形态名 */
+export interface NavCrossEdge {
+  from: string;
+  to: string;
+  data: string;
+}
+
+export interface NavMindMap {
+  feature: string;
+  title?: string;
+  mode: string;
+  view?: string;
+  root: NavNode;
+  /** 文件流转链（设计图层手绘边，file id → file id，如 file_camera_a_ts → file_camera_b_ts）：L4 文件视图补 import 连线用 */
+  flows?: { from: string; to: string; label: string }[];
+  generated_at?: string;
+  note?: string;
+}
+
+export interface NavOverview {
+  feature: string;
+  title: string;
+  summary: NavSummary;
+  mind_map?: NavMindMap;
+  first_steps?: unknown[];
+  generated_at?: string;
+}
+
+/** GET /api/overview?feature=：软件介绍（摘要 + 功能树 + 上手步骤） */
+export async function getOverview(feature: string): Promise<NavOverview> {
+  const d = await api<{ success: boolean } & NavOverview>('/api/overview?feature=' + encodeURIComponent(feature));
+  return d as NavOverview;
+}
+
+/** GET /api/mind-map-teach?feature=：科普教学导图（功能 → 实现路径 steps → 涉及文件） */
+export async function getMindMapTeach(feature: string): Promise<NavMindMap | null> {
+  try {
+    const d = await api<{ success: boolean; mind_map?: NavMindMap }>(
+      '/api/mind-map-teach?feature=' + encodeURIComponent(feature),
+    );
+    return d.mind_map || null;
+  } catch {
+    return null; // teach 导图未生成时返回 null，由调用方决定是否降级
+  }
+}
+
 /** GET /api/feature-meta?feature=：某 feature 元数据（source_root 供后续代码审批 project_dir 用） */
 export async function getFeatureMeta(feature: string): Promise<FeatureMeta | null> {
   try {

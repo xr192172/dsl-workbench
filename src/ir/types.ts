@@ -33,6 +33,9 @@ export interface IRView {
   edges: IREdge[];
   // 子图基色提示（用于继承顶层风格）
   tint?: string;
+  // 默认画出数据流边（免连线设计的例外）：L3 实现路径 / L4 文件视图开启，
+  // 让「管线承接 / 文件产出-消费」一眼可见；未开启时仍走「选中节点才亮边」的免连线。
+  showEdges?: boolean;
 }
 
 export interface IRNode {
@@ -52,6 +55,11 @@ export interface IRNode {
   style?: { accent?: string };
   // 端口数据形状（序列化为 "in/out" 描述，供 io 面板）
   shapes?: { in?: string; out?: string };
+  // 出边/入边针脚（契约投影的数据形态名列表）：L3 实现路径步骤卡渲染「吃什么/吐什么」
+  pins?: { in?: string[]; out?: string[] };
+  // 管线缺口（二期：后端按数据名推导的跨步骤数据流断点 → 疑漏一步）。
+  // 步骤卡据此打警示角标；点开面板 issues 可读完整人话说明。
+  gaps?: { kind: string; data?: string; msg: string }[];
   // 运行时（真实运行事件 / 数据名 / 异常轨迹：探针观测的数据源）
   runtime?: IRNodeRuntime;
   // 细分：点进去就是它的子图（"细分展开顶层"）
@@ -68,6 +76,8 @@ export interface IREdge {
   stroke?: string;
   dash?: string;
   active?: boolean;
+  // 轻量边（如 L3 的顺序承接边）：细灰、无箭头、不画标签，只保证管线视觉连续
+  light?: boolean;
 }
 
 export interface IRPanel {

@@ -1,6 +1,9 @@
 import type { IRProject, IRView } from '../ir/types';
 import { mockProject } from './mock';
 import { normalizeProject } from '../adapter/normalize';
+import { getOverview, getMindMapTeach } from './api';
+import type { NavOverview, NavMindMap } from './api';
+import { normalizeNav } from '../adapter/nav';
 // 真实 design-canvas DSL（二次提炼：从原始 JSON 归一化为 IR）
 import rawConveyor from './raw/conveyor.json';
 
@@ -35,3 +38,24 @@ export const sources: DataSource[] = [
   // 示例 = 你满意的顶层视觉骨架（纯顶层、无细分），保留可切
   { id: 'mock', label: '骨架示例 · 用户系统', project: mockProject, isReal: false, rawDsl: mockToRawDsl(mockProject) },
 ];
+
+/**
+ * 四层下钻导航数据源：拉后端 overview（软件介绍）+ mind-map-teach（功能→路径→文件），
+ * 经 adapter/nav 归一化为严格四层 IR。失败（后端不可达 / feature 不存在）→ null，调用方回退。
+ */
+export async function resolveNavSource(feature: string): Promise<DataSource | null> {
+  try {
+    const ov: NavOverview = await getOverview(feature);
+    const mm: NavMindMap | null = await getMindMapTeach(feature);
+    const mmRoot = mm?.root ?? ov.mind_map?.root;
+    const project = normalizeNav(ov, mmRoot, mm?.flows);
+    return {
+      id: 'nav:' + feature,
+      label: `四层导航 · ${ov.title || feature}`,
+      project,
+      isReal: true,
+    };
+  } catch {
+    return null;
+  }
+}

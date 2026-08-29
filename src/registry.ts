@@ -100,12 +100,17 @@ export function buildRegistry(view: IRView): Registry {
   });
 
   // —— 孤立节点：完全没参与 flow（可能待接线 / 纯容器 / 该用数据池）——
+  // 单节点视图（如某步只涉及 1 个文件）天生无法有边，不算「待接线」，不报。
+  // 容器/入口节点（feature/intro/container）：数据流体现在其内部子视图（L3/L4），
+  // 无跨功能数据流是正常业务事实（如服务型功能只消费外部输入），不是「待接线」，不报。
+  const CONTAINER_ROLES = new Set(['feature', 'intro', 'container', 'capability']);
   const participates = new Set<string>();
   flow.forEach((e) => { participates.add(e.from); participates.add(e.to); });
   const isolated = view.nodes
     .filter((n) => !participates.has(n.id))
+    .filter((n) => !CONTAINER_ROLES.has(n.role))
     .map((n) => ({ id: n.id, label: n.label }));
-  if (isolated.length) {
+  if (view.nodes.length > 1 && isolated.length) {
     issues.push({
       id: 'rg_isolated', tag: '待接线', tagCls: 'dslw-badge-info',
       title: `${isolated.length} 个节点未参与数据流`,
