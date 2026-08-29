@@ -4,3 +4,9 @@ dist/
 scripts/*.png
 scripts/shots/
 .DS_Store
+
+# 诊断产物：截图 / 探针输出 / 临时脚本（不入公开仓库）
+shots/
+/*.png
+*_out.json
+scripts/_*
