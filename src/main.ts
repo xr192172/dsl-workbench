@@ -12,9 +12,9 @@ import type {
 } from './ir/types';
 import { sources, resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, listFeatures, getFeatureMeta, listChanges, approveChange, rejectChange, proposeChange, traceExec } from './data/api';
+import { resolveLiveSource, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, traceExec, gatewayStatus, chatCompletion } from './data/api';
 import type { TraceStep } from './data/api';
-import type { CodeChange } from './data/api';
+import type { CodeChange, GatewayStatus } from './data/api';
 import type { DataSource } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
@@ -390,6 +390,56 @@ function subtreeCount(root: IRView): number {
   walk(root);
   return c;
 }
+
+/** 当前项目结构摘要（节点/子图/数据流），喂给 LLM 作重组输入 —— 全部来自真实 IR，非编造 */
+function dslStructuralSummary(): string {
+  const v = state.project.root;
+  const nodes = v.nodes.map((n) => {
+    const kids = n.children ? `（子图 ${n.children.nodes.length} 节点）` : '';
+    return `- ${n.label} [${n.status}]${kids}`;
+  }).join('\n');
+  const edges = v.edges.filter((e) => e.kind === 'flow').map((e) => {
+    const a = v.nodes.find((x) => x.id === e.from)?.label || e.from;
+    const b = v.nodes.find((x) => x.id === e.to)?.label || e.to;
+    return `${a} → ${b}${e.label ? `（${e.label}）` : ''}`;
+  }).join('\n');
+  return `项目：${state.project.title}\n功能节点：\n${nodes}\n数据流：\n${edges || '（无显式数据流边）'}`;
+}
+
+/** AI 重新生成 DSL（结构层建议）：先探真实能力，未连接后端 / 未配置 LLM 则禁用并明示，绝不伪造；
+ *  可用则调网关 LLM 基于当前 DSL 结构给出真实重组建议，沉淀为 AI 建议版本。 */
+async function aiRegenerate() {
+  if (!(window as any).__dslwLive?.connected) {
+    toast('未连接 design-canvas，AI 重新生成不可用', 'circle-x');
+    return;
+  }
+  let gs: GatewayStatus;
+  try {
+    gs = await gatewayStatus();
+  } catch {
+    toast('无法读取 LLM 网关状态（后端未启动？）', 'circle-x');
+    return;
+  }
+  if (!gs.configured) {
+    toast('未配置 LLM 供应商（可在网关设置中配置），AI 重新生成不可用', 'circle-x');
+    return;
+  }
+  toast('AI 正在重新生成 DSL…', 'sparkles');
+  pushLog('ai', 'AI 开始重新生成 DSL（结构层建议）');
+  try {
+    const suggestion = await chatCompletion(
+      '你是 DSL 可视化工作台的架构顾问。基于用户给出的功能节点与数据流，给出具体、可执行的结构重组建议：功能簇怎么重新分组、数据流怎么重新接线、哪些环节可合并或拆解。只输出建议正文，简洁分条，不输出代码。',
+      dslStructuralSummary(),
+    );
+    captureVersion('ai', [`AI 重新编排建议：${suggestion.slice(0, 200)}${suggestion.length > 200 ? '…' : ''}`]);
+    pushLog('ai', `AI 建议已生成（真实 LLM）：${suggestion.slice(0, 120)}${suggestion.length > 120 ? '…' : ''}`);
+    toast('重新生成完成，已生成 AI 建议版本', 'check');
+  } catch (e) {
+    const why = (e as Error).message || String(e);
+    pushLog('ai', `AI 重新生成失败：${why}`);
+    toast(`AI 生成失败：${why}`, 'circle-x');
+  }
+}
 function openSubView(tab: SubViewTab) {
   state.svTab = tab;
   canvasEl.style.display = 'none';
@@ -499,6 +549,38 @@ function updateSideBadges() {
   if (probeEl) probeEl.textContent = String(state.probes.length);
   const contractEl = $('.dslw-nav-item[data-nav="contract"] .dslw-nav-badge-num');
   if (contractEl) contractEl.textContent = String(state.contract.length);
+  updateFooterVersion();
+}
+
+/* —— 底部版本条：当前版本 + 最新 AI 建议版本 + 变更数，全部来自真实版本栈 —— */
+function updateFooterVersion() {
+  const cur = $('#ver-cur'), next = $('#ver-next'), arrow = $('#ver-arrow'), changes = $('#ver-changes');
+  if (!cur || !changes) return;
+  const vs = state.versions;
+  if (!vs.length) {
+    cur.textContent = '—';
+    changes.textContent = '—';
+    if (next) next.textContent = '';
+    if (arrow) arrow.hidden = true;
+    return;
+  }
+  const last = vs[vs.length - 1];
+  cur.textContent = last.name;
+  changes.textContent = `${last.changes.length}处变更`;
+  const ai = [...vs].reverse().find((v) => v.source === 'ai');
+  const hasNext = !!ai && ai !== last;
+  if (next) next.textContent = hasNext ? ai!.name : '';
+  if (arrow) arrow.hidden = !hasNext;
+}
+
+/* —— 侧栏项目卡状态：按真实连接结果填充（已连接 feature / 离线快照） —— */
+function renderProjectStatus() {
+  const el = $('#side-project-status');
+  if (!el) return;
+  const live = (window as any).__dslwLive as { connected?: boolean; feature?: string } | undefined;
+  el.textContent = live?.connected
+    ? `已连接 design-canvas${live.feature ? ` · ${live.feature}` : ''}`
+    : '离线本地快照 · 未连接后端';
 }
 
 /* ================= 卡片局部埋点（运行时局部探针） ================= */
@@ -557,7 +639,7 @@ function seedAutoProbes() {
   walk(state.project.root);
 }
 // 运行一次"观测"。live 模式优先走 design-canvas trace-exec 真回放（真实执行宿主函数链）；
-// 后端不可达 / 宿主无 detail 链时透传后端真实原因，并降级为本地模拟(面板会标注来源)，绝不伪造。
+// 后端不可达 / 宿主无 detail 链时透传后端真实原因，并降级为本地观测（只汇报真实数据，绝不伪造）。
 async function runProbe(probeId: string) {
   const probe = state.probes.find((p) => p.id === probeId);
   if (!probe) return;
@@ -567,8 +649,8 @@ async function runProbe(probeId: string) {
       return;
     } catch (e) {
       const why = (e as Error).message || String(e);
-      toast(`真实回放未走通：${why}（已降级本地模拟）`, 'info');
-      pushLog('probe-run', `真实回放未走通：${why}；已降级为本地模拟（面板轨迹标注「模拟」）`);
+      toast(`真实回放未走通：${why}（已降级本地观测）`, 'info');
+      pushLog('probe-run', `真实回放未走通：${why}；已降级为本地观测（只汇报 DSL 自带真实数据，不模拟）`);
       lastTrace = null;
       if (state.selectedId === probe.nodeId) renderPanel();
     }
@@ -593,10 +675,11 @@ function probeInputHint(p?: Probe): { placeholder: string; note: string } {
   else json = `如 {${ps.map((n) => `"${n}":…`).join(',')}}`;
   return { placeholder: `该函数入参【${ps.join('、')}】${json}`, note: `需 ${ps.length} 个参数：${ps.join('、')}` };
 }
-/** 探针入参框 HTML：placeholder 按真实参数名动态提示（多参/无参），不再硬编码 {"text":"hello"}；填过的旧值不残留 */
+/** 探针入参框 HTML：placeholder 按真实参数名动态提示（多参/无参）；来源标注跟随真实状态（已连后端=真回放，离线=本地观测） */
 function runProbeHtml(p: Probe): string {
   const hint = probeInputHint(p);
-  return `<div class="dslw-probe-run-row"><input id="probe-run-input" class="dslw-probe-input" placeholder='${esc(hint.placeholder)}' spellcheck="false"/><span class="dslw-flowcard-via">design-canvas 真回放</span></div>`
+  const via = currentFeature ? 'design-canvas 真回放' : '离线本地观测';
+  return `<div class="dslw-probe-run-row"><input id="probe-run-input" class="dslw-probe-input" placeholder='${esc(hint.placeholder)}' spellcheck="false"/><span class="dslw-flowcard-via">${via}</span></div>`
     + (hint.note ? `<div class="dslw-probe-param-hint">${esc(hint.note)}</div>` : '')
     + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">入：${p.observed?.input.join('、') || '—'}</span></div>`
     + `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">出：${p.observed?.output.join('、') || '—'}</span></div>`;
@@ -681,48 +764,43 @@ function renderProbeTrace(nodeId: string): string {
   </div>`;
 }
 
-// 本地模拟观测（datasource 离线 / 后端无法真回放时的降级）：读取该卡的真实 runtime 数据名 + 沿真实轨迹推进汇报本次事件
+// 离线/后端无法真回放时的降级观测：只汇报该卡 DSL 自带的真实运行数据
+// （runtime 数据名 receives/emits + 可重放轨迹 trace），绝不伪造流量。
+// 节点无任何真实运行数据时，明确告知「无法观测」，不模拟。
 function runProbeMock(probeId: string) {
   const probe = state.probes.find((p) => p.id === probeId);
   if (!probe) return;
   const n = findNodeById(probe.nodeId);
   const rt = n?.runtime;
-  let input: string[] = [];
-  let output: string[] = [];
-  if (rt && (rt.receives?.length || rt.emits?.length)) {
-    input = rt.receives || [];
-    output = rt.emits || [];
-  } else {
-    // 无 runtime 数据名的卡，退回用边邻居标签描述流量
-    const view = (state.stack.find((v) => v.id === probe.viewId) || currentView());
-    const flow = view.edges.filter((e) => e.kind === 'flow' || e.kind === 'cross');
-    const byId = new Map(view.nodes.map((x) => [x.id, x]));
-    input = flow.filter((e) => e.to === probe.nodeId)
-      .map((e) => byId.get(e.from)?.label || e.from)
-      .filter((v, i, a) => a.indexOf(v) === i);
-    output = flow.filter((e) => e.from === probe.nodeId)
-      .map((e) => byId.get(e.to)?.label || e.to)
-      .filter((v, i, a) => a.indexOf(v) === i);
-  }
+  const input = rt?.receives || [];
+  const output = rt?.emits || [];
+  const hasTrace = !!(rt?.trace?.length);
   probe.runs += 1;
   probe.observed = { input, output };
   // 真实可重放轨迹：按已观测次数循环推进（一圈结束回到开头继续），汇报本次事件
-  if (rt?.trace?.length) probe.lastEvent = rt.trace[(probe.runs - 1) % rt.trace.length];
+  if (hasTrace) probe.lastEvent = rt!.trace![(probe.runs - 1) % rt!.trace!.length];
   const ev = probe.lastEvent;
   const evNote = ev
     ? (ev.outcome === 'ok' ? `✓ ${ev.label}` : ev.outcome === 'panic' ? `✗ panic · ${ev.label}` : `△ ${ev.errorCode} · ${ev.label}`)
     : '';
+  const empty = !input.length && !output.length && !hasTrace;
   pushLog(isResidual(probe) ? 'probe-residual' : 'probe-run',
-    `${probe.nodeLabel}：第 ${probe.runs} 次观测 · 入 ${input.join('、') || '—'} 出 ${output.join('、') || '—'}` + (evNote ? ` · ${evNote}` : '') + (isResidual(probe) ? '（已超阈，疑似忘拔）' : ''));
+    `${probe.nodeLabel}：第 ${probe.runs} 次观测` + (empty
+      ? ' · 该卡无真实运行数据（未连接 design-canvas 或该节点无 runtime），无法观测'
+      : ` · 入 ${input.join('、') || '—'} 出 ${output.join('、') || '—'}` + (evNote ? ` · ${evNote}` : '')) + (isResidual(probe) ? '（已超阈，疑似忘拔）' : ''));
   renderNodes();
   if (state.selectedId === probe.nodeId) renderPanel();
-  // 埋点自动回写运行时契约：把本次观测到的入/出数据名 + 轨迹事件沉淀进活文档（单向投影）
-  const ce = applyProbeObservation(state.contract, probe, input, output, probe.lastEvent);
-  if (ce) pushLog('contract', `运行时契约回写：${ce.label} · 入 ${ce.input.join('、') || '—'} 出 ${ce.output.join('、') || '—'}${ce.evidence} 次证据${ce.events.some((e) => e.severity === 'unexpected') ? ' · 轨迹含疑似bug' : ''}`);
+  // 有真实观测才回写运行时契约；空观测不沉淀假数据
+  if (!empty) {
+    const ce = applyProbeObservation(state.contract, probe, input, output, probe.lastEvent);
+    if (ce) pushLog('contract', `运行时契约回写：${ce.label} · 入 ${ce.input.join('、') || '—'} 出 ${ce.output.join('、') || '—'}${ce.evidence} 次证据${ce.events.some((e) => e.severity === 'unexpected') ? ' · 轨迹含疑似bug' : ''}`);
+  }
   renderSubviewInto();
   updateSideBadges();
-  playProbeFx(probe.nodeId, input, output); // 探针可视化投影：令牌沿数据流边流动 + 数据名标签
-  toast(`探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}` + (evNote ? ` | ${evNote}` : ''), 'activity');
+  if (!empty) playProbeFx(probe.nodeId, input, output); // 探针可视化投影：令牌沿数据流边流动 + 数据名标签
+  toast(empty
+    ? `探针 #${probe.runs} · ${probe.nodeLabel}：该卡无真实运行数据，无法观测（未连接后端）`
+    : `探针观测 #${probe.runs} · ${probe.nodeLabel}：入 ${input.join('、') || '—'} / 出 ${output.join('、') || '—'}` + (evNote ? ` | ${evNote}` : ''), 'activity');
 }
 // 一键收尾残留：批量拔除所有超阈值未拔的探针
 function batchRemoveResidual() {
@@ -2021,13 +2099,8 @@ function bindStatic() {
   $('#layout-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
     b.addEventListener('click', () => applyLayoutTemplate(b.dataset.layout as 'radial' | 'flow' | 'grid')));
 
-  $('#ai-regenerate')!.addEventListener('click', () => {
-    toast('AI 正在重新生成 DSL…', 'sparkles');
-    pushLog('ai', 'AI 开始重新生成 DSL（结构层建议）');
-    setTimeout(() => {
-      captureVersion('ai', ['AI 建议重新编排部分功能簇与数据流']);
-      toast('重新生成完成，已生成 AI 建议版本', 'check');
-    }, 1400);
+  $('#ai-regenerate')!.addEventListener('click', async () => {
+    await aiRegenerate();
   });
   $('#sync-finalize')!.addEventListener('click', () => {
     if (!state.safeMode) { toast('安全模式已关闭：已直接回写代码', 'check'); return; }
@@ -2221,6 +2294,11 @@ const thumb = $('#slider-thumb')!;
 const overlay = $('#swap-overlay')!;
 thumb.addEventListener('pointerdown', (e) => {
   e.preventDefault();
+  // 悬浮层文案来自真实版本栈：最新 AI 建议版本名；无则明示
+  const ai = [...state.versions].reverse().find((v) => v.source === 'ai');
+  const banner = $('#swap-banner'), note = $('#swap-note');
+  if (banner) banner.textContent = ai ? `预览 AI 建议版本 ${ai.name}` : '暂无 AI 建议版本';
+  if (note) note.textContent = ai ? `松开按钮回到当前版本 ${state.versions[state.versions.length - 1]?.name ?? ''}` : 'AI 建议版本来自「AI 重新生成」';
   overlay.classList.add('is-open');
   thumb.classList.add('holding');
   (thumb as HTMLElement).setPointerCapture(e.pointerId);
@@ -2268,8 +2346,11 @@ async function init() {
   let navSource: DataSource | null = null;
   try {
     const metas = await listFeatures();
-    if (metas.length) {
-      const feat = metas[0].feature;
+    // 默认挑「体量最大」的真实 feature（过滤空壳/测试夹具），而不是盲目取列表第一个 ——
+    // 否则 death-source-fixture 这类夹具会因 mtime 最新排到前面而抢走 design-canvas 真实项目。
+    const top = pickBestFeature(metas);
+    if (top) {
+      const feat = top.feature;
       navSource = await resolveNavSource(feat);
       if (navSource) {
         const meta = await getFeatureMeta(feat);
@@ -2282,6 +2363,9 @@ async function init() {
         const sel = $('#ds-switch') as HTMLSelectElement;
         sel.add(new Option(navSource.label, navSource.id));
         sel.value = navSource.id;
+        // 关键：必须同时挂进 sources 数组 —— 切换处理器是 sources.find(id) 查找的，
+        // 只加下拉 option 不加数组，切到四层导航时会找不到源而静默无响应。
+        sources.push(navSource);
       }
     }
   } catch { /* 后端不可达：忽略，走实时/本地回退 */ }
@@ -2334,6 +2418,7 @@ async function init() {
     changes: ['基线快照：design-canvas DSL 归一化导入'],
     contract: structuredClone(state.contract), // 基线契约快照，供版本差异对比
   });
+  renderProjectStatus();
   updateSideBadges();
 }
 

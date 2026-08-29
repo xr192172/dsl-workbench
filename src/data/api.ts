@@ -16,6 +16,10 @@ export interface FeatureMeta {
   feature: string;
   title: string;
   source_root: string;
+  /** 语义扫描的文件数 / 节点数（判断「真实项目 vs 测试夹具/空壳」的体量信号） */
+  files: number;
+  nodes: number;
+  updated_at: string;
 }
 
 async function api<T>(path: string): Promise<T> {
@@ -26,12 +30,29 @@ async function api<T>(path: string): Promise<T> {
 
 /** GET /api/features：后端当前可用的 feature 列表 */
 export async function listFeatures(): Promise<FeatureMeta[]> {
-  const data = await api<{ features: Array<{ feature: string; title?: string; source_root?: string }> }>('/api/features');
+  const data = await api<{ features: Array<{ feature?: string; title?: string; source_root?: string; files?: number; nodes?: number; updated_at?: string }> }>('/api/features');
   return (data.features || []).map((f) => ({
-    feature: f.feature,
-    title: f.title || f.feature,
+    feature: f.feature || '',
+    title: f.title || f.feature || '',
     source_root: f.source_root || '',
+    files: f.files ?? 0,
+    nodes: f.nodes ?? 0,
+    updated_at: f.updated_at ?? '',
   }));
+}
+
+/**
+ * 从 features 列表挑出「最该默认展示」的真实 feature：
+ * 过滤掉无名/空壳条目（无 feature 名、0 文件），按文件数（再按节点数、再按更新时间）降序取最大者。
+ * 体量是「真实项目 vs 测试夹具」的可靠信号 —— 如 death-source-fixture(3 文件) 永远压不过
+ * design-canvas(200 文件)，避免被测试夹具按 mtime 排到前面而误当默认项目。
+ */
+export function pickBestFeature(metas: FeatureMeta[]): FeatureMeta | null {
+  const valid = metas.filter((m) => m.feature !== '' && m.files > 0);
+  if (!valid.length) return metas.find((m) => m.feature !== '') || null;
+  return [...valid].sort((a, b) =>
+    (b.files - a.files) || (b.nodes - a.nodes) || (b.updated_at ?? '').localeCompare(a.updated_at ?? ''),
+  )[0];
 }
 
 /** GET /api/feature-dsl?feature=：返回某 feature 完整 DSL（原始设计 DSL，喂 normalize） */
@@ -170,7 +191,7 @@ export async function getFeatureMeta(feature: string): Promise<FeatureMeta | nul
     const d = await api<{ feature: string; title?: string; source_root?: string }>(
       '/api/feature-meta?feature=' + encodeURIComponent(feature),
     );
-    return { feature: d.feature, title: d.title || d.feature, source_root: d.source_root || '' };
+    return { feature: d.feature, title: d.title || d.feature, source_root: d.source_root || '', files: 0, nodes: 0, updated_at: '' };
   } catch {
     return null;
   }
@@ -189,8 +210,8 @@ export interface LiveResolve {
 export async function resolveLiveSource(): Promise<LiveResolve | null> {
   try {
     const metas = await listFeatures();
-    if (!metas.length) return null;
-    const top = metas[0];
+    const top = pickBestFeature(metas);
+    if (!top) return null;
     const raw = await getFeatureDsl(top.feature);
     const project = normalizeProject(raw as any) as IRProject;
     const meta = await getFeatureMeta(top.feature);
@@ -323,4 +344,50 @@ export async function traceExec(
   }
   const d = await res.json() as { success?: boolean; steps?: TraceStep[]; entryParams?: string[] };
   return { steps: d.steps || [], entryParams: d.entryParams || [] };
+}
+
+/* ============================================================
+   小网关（LLM 供应商池）：AI 重新生成的前置能力探测 + 真实调用
+   · GET /api/gateway/status：是否已配置可用 LLM（未配置 → 前端禁用 AI 功能并明示）
+   · POST /v1/chat/completions：OpenAI 兼容聊天，走 Key 池调度
+   ============================================================ */
+
+export interface GatewayStatus {
+  configured: boolean;
+  provider_count: number;
+  providers: Array<{ id: string; name: string; enabled: boolean; key_count: number }>;
+}
+
+/** GET /api/gateway/status：是否有可用的 LLM 供应商（未配置 → AI 功能禁用，不伪造） */
+export async function gatewayStatus(): Promise<GatewayStatus> {
+  const d = await api<GatewayStatus>('/api/gateway/status');
+  return d;
+}
+
+/** POST /v1/chat/completions：调网关 LLM（OpenAI 兼容），返回助手文本；失败抛错由调用方提示 */
+export async function chatCompletion(
+  system: string,
+  user: string,
+): Promise<string> {
+  const res = await fetch(API_BASE + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      model: 'auto',
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      temperature: 0.4,
+    }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: { message?: string } }).error?.message || ''; } catch { /* 忽略 */ }
+    throw new Error(msg || `gateway chat ${res.status} ${res.statusText}`);
+  }
+  const d = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
+  const text = d.choices?.[0]?.message?.content?.trim() || '';
+  if (!text) throw new Error('LLM 返回为空');
+  return text;
 }

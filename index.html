@@ -24,7 +24,7 @@
           <i data-lucide="layout-template"></i><span>沙盘视图</span><span class="dslw-nav-badge">当前</span>
         </button>
         <button class="dslw-nav-item" data-nav="history">
-          <i data-lucide="history"></i><span>版本历史</span><span class="dslw-nav-badge-num">12</span>
+          <i data-lucide="history"></i><span>版本历史</span><span class="dslw-nav-badge-num">0</span>
         </button>
         <button class="dslw-nav-item" data-nav="issues">
           <i data-lucide="alert-circle"></i><span>问题清单</span><span class="dslw-nav-dot"></span>
@@ -46,8 +46,8 @@
         <div class="dslw-nav-section">当前项目</div>
 
         <div class="dslw-project-card">
-          <div class="dslw-project-name">用户管理系统 v2.3</div>
-          <div class="dslw-project-meta">最后扫描: 3分钟前<br>待处理问题: <span id="side-issue-count" style="color:var(--dslw-warning-text);font-weight:600;">5</span></div>
+          <div class="dslw-project-name" id="side-project-name">初始化中…</div>
+          <div class="dslw-project-meta"><span id="side-project-status">连接后端中…</span><br>待处理问题: <span id="side-issue-count" style="color:var(--dslw-warning-text);font-weight:600;">0</span></div>
         </div>
 
         <div class="dslw-sidebar-bottom">
@@ -137,8 +137,8 @@
 
         <!-- 按住版本按钮时切换的浮层 -->
         <div class="dslw-swap-overlay" id="swap-overlay">
-          <div class="dslw-swap-banner">预览 AI 建议版本 v4</div>
-          <div class="dslw-swap-note">松开按钮回到当前版本 v3</div>
+          <div class="dslw-swap-banner" id="swap-banner">暂无 AI 建议版本</div>
+          <div class="dslw-swap-note" id="swap-note">松开按钮回到当前版本</div>
         </div>
       </section>
 
@@ -163,10 +163,10 @@
           </div>
           <span class="dslw-slider-label right">AI 建议版本</span>
         </div>
-        <span class="dslw-slider-hint">按住按钮查看新版本，松开回到当前</span>
+        <span class="dslw-slider-hint">按住按钮查看 AI 建议版本，松开回到当前</span>
         <div class="dslw-version-info">
-          <span>v3 <span class="dslw-version-arrow">&rarr;</span> v4</span>
-          <span class="dslw-change-count">7处变更</span>
+          <span id="ver-cur">—</span><span class="dslw-version-arrow" id="ver-arrow" hidden>&rarr;</span><span id="ver-next" hidden></span>
+          <span class="dslw-change-count" id="ver-changes">—</span>
         </div>
       </footer>
     </div>
