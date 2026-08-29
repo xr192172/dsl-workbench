@@ -1353,6 +1353,20 @@ button { font-family: inherit; }
   border-color: var(--dslw-danger-border, #fecaca);
 }
 
+/* 全局「未接后端」提示条：仅后端不可达时显示，常驻提示离线观测非实时 */
+.dslw-offline-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 11; display: flex; align-items: center; gap: 8px;
+  max-width: min(720px, 86%); padding: 7px 14px; border-radius: 999px;
+  font-size: 12px; font-weight: 500; line-height: 1.4;
+  background: rgba(255, 247, 237, 0.94); color: var(--dslw-warning-text, #b45309);
+  border: 1px solid var(--dslw-warning-border, #fde68a);
+  box-shadow: var(--dslw-shadow); backdrop-filter: blur(6px);
+}
+.dslw-offline-banner svg { width: 15px; height: 15px; flex-shrink: 0; }
+/* hidden 语义优先于 display:flex（UA 样式被作者 display 覆盖的经典陷阱） */
+.dslw-offline-banner[hidden] { display: none !important; }
+
 /* 校验命中的节点：红框 + 红晕，一眼可见 */
 .dslw-node.dslw-node-invalid {
   border-color: var(--dslw-destructive);

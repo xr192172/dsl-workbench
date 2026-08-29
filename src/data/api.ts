@@ -391,3 +391,35 @@ export async function chatCompletion(
   if (!text) throw new Error('LLM 返回为空');
   return text;
 }
+
+/* ============================================================
+   批注通道（「提交你的看法」→ 真实批注）：POST /api/canvas-notes
+   · 发送体用 canvas_notes，与后端契约对齐（避免误存空数组）
+   · 无后端时抛错，由调用方明示「反馈通道停用」，绝不假装 AI 处理
+   ============================================================ */
+
+export interface CanvasNote {
+  id: string;
+  type: string;
+  text: string;
+  anchor?: { nodeId: string; ox: number; oy: number };
+  status: 'open' | 'done' | 'rejected';
+  created: string;
+  source: string;
+}
+
+/** POST /api/canvas-notes：保存一条真实批注；失败抛错（调用方据此提示失败原因/通道停用） */
+export async function saveCanvasNote(feature: string, note: CanvasNote): Promise<void> {
+  const res = await fetch(API_BASE + '/api/canvas-notes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ feature, canvas_notes: [note] }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
+    throw new Error(msg || `design-canvas canvas-notes ${res.status} ${res.statusText}`);
+  }
+  const d = await res.json() as { success?: boolean };
+  if (!d.success) throw new Error('批注保存未成功');
+}

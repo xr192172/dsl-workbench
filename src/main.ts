@@ -12,9 +12,9 @@ import type {
 } from './ir/types';
 import { sources, resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, traceExec, gatewayStatus, chatCompletion } from './data/api';
+import { resolveLiveSource, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, traceExec, gatewayStatus, chatCompletion, saveCanvasNote } from './data/api';
 import type { TraceStep } from './data/api';
-import type { CodeChange, GatewayStatus } from './data/api';
+import type { CodeChange, GatewayStatus, CanvasNote } from './data/api';
 import type { DataSource } from './data/sources';
 import { buildRegistry, inSources } from './registry';
 import type { Registry, DataName, RegistryIssue, Consumer } from './registry';
@@ -579,14 +579,18 @@ function updateFooterVersion() {
   if (arrow) arrow.hidden = !hasNext;
 }
 
-/* —— 侧栏项目卡状态：按真实连接结果填充（已连接 feature / 离线快照） —— */
+/* —— 侧栏项目卡状态 + 全局「未接后端」提示条：按真实连接结果填充（已连接 feature / 离线快照） —— */
 function renderProjectStatus() {
   const el = $('#side-project-status');
-  if (!el) return;
   const live = (window as any).__dslwLive as { connected?: boolean; feature?: string } | undefined;
-  el.textContent = live?.connected
-    ? `已连接 design-canvas${live.feature ? ` · ${live.feature}` : ''}`
-    : '离线 · 未连接后端';
+  if (el) {
+    el.textContent = live?.connected
+      ? `已连接 design-canvas${live.feature ? ` · ${live.feature}` : ''}`
+      : '离线 · 未连接后端';
+  }
+  // 全局离线提示条：仅后端不可达时显示（有连接即隐藏），常驻提示当前是离线观测而非实时
+  const banner = $('#offline-banner');
+  if (banner) banner.hidden = !!live?.connected;
 }
 
 /* ================= 卡片局部埋点（运行时局部探针） ================= */
@@ -1686,17 +1690,42 @@ function onIssueAction(e: Event) {
   if (accTitle) accTitle.textContent = `问题清单 (${remain})`;
   toast(msg, action === 'accept' ? 'check' : 'message-square');
 }
-function sendFeedback() {
+// 「提交你的看法」→ 真实批注通道（对齐 8.4 契约）：后端可达 → POST /api/canvas-notes 保存真实批注；
+// 无后端 → 明示「反馈通道停用」；保存后查网关，无 LLM → 明示「AI 决策停用」。绝不假装 AI 处理。
+async function sendFeedback() {
   const btn = $('#fb-send') as HTMLButtonElement;
-  const text = ($('#fb-input') as HTMLTextAreaElement).value.trim();
-  btn.innerHTML = `<span class="dslw-fb-progress"><span class="spinner"></span>AI 处理中…</span>`;
+  const input = $('#fb-input') as HTMLTextAreaElement;
+  const text = input.value.trim();
+  if (!text) { toast('请先写下你的看法'); return; }
+  const live = (window as any).__dslwLive as { connected?: boolean } | undefined;
+  if (!currentFeature || !live?.connected) {
+    toast('未连接后端（serve），反馈通道停用', 'info');
+    return;
+  }
+  const nodeLabel = state.selectedId ? (findNodeById(state.selectedId)?.label || '') : '';
+  const note: CanvasNote = {
+    id: 'fb-' + Date.now().toString(36),
+    type: 'text',
+    text: `[${state.feedback}${nodeLabel ? ' ' + nodeLabel : ''}] ${text}`,
+    anchor: state.selectedId ? { nodeId: state.selectedId, ox: 0, oy: 0 } : undefined,
+    status: 'open',
+    created: new Date().toISOString(),
+    source: 'workbench-feedback',
+  };
   btn.disabled = true;
-  setTimeout(() => {
-    btn.innerHTML = `<i data-lucide="send"></i>发送`;
-    icons(); btn.disabled = false;
-    ($('#fb-input') as HTMLTextAreaElement).value = '';
-    toast(`已按“${state.feedback}”意见交给 AI（${text ? '附言：' + text.slice(0, 20) + '…' : '无附言'}）`, 'sparkles');
-  }, 1600);
+  try {
+    await saveCanvasNote(currentFeature, note);
+  } catch (e) {
+    toast('保存失败：' + ((e as Error).message || String(e)), 'alert-triangle');
+    btn.disabled = false;
+    return;
+  }
+  input.value = '';
+  btn.disabled = false;
+  icons();
+  let gw: GatewayStatus | null = null;
+  try { gw = await gatewayStatus(); } catch { /* 网关状态拉取失败按未配置处理 */ }
+  toast(gw?.configured ? '已提交批注，AI 将决策处理' : '批注已保存；LLM 未配置，AI 决策停用', gw?.configured ? 'sparkles' : 'info');
 }
 
 /* ================= Toast ================= */
