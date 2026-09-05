@@ -3,10 +3,11 @@
  *
  * 形态：右侧悬浮抽屉，目录 → 文件 → 函数 三级可折叠树（<details>）。
  * - 目录头：目录名 + 函数数
- * - 文件头：文件名（活动函数数）
+ * - 文件头：文件名 + 函数数
  * - 函数行：函数名 + 行号 + 回环章；点开显示签名、文件、调用/被谁调用、回环说明
  *
- * 数据源：GET /api/function-outline（后端把缓存 db 汇聚成函数级大纲，只读派生）。
+ * 懒加载：后端一次全量返回（不做函数截断，像编译器一样数据完整），前端只渲染「目录
+ * 层」，目录/文件 details 展开时（toggle）才构建其下一层 DOM——数据永远完整，DOM 按需。
  */
 import { getFunctionOutline, getFeatureMeta, type FunctionOutlineData, type FunctionOutlineFn, type FuncCallRef } from './data/api';
 import { API_BASE } from './data/api';
@@ -17,7 +18,7 @@ function refLabel(r: FuncCallRef): string {
   return `${r.name}@${r.cross ? '跨文件' : (r.file.split('/').pop() || r.file)}:L${r.line}`;
 }
 
-/** 单个函数行为：签名 + 调用/被调用/回环详情 */
+/** 单个函数行：签名 + 调用/被调用/回环详情 */
 function fnRow(f: FunctionOutlineFn): string {
   const calls = f.calls.length ? f.calls.map((c) => `<li>${esc(refLabel(c))}</li>`).join('') : '<li class="dc"><span>无</span></li>';
   const cbs = f.called_by.length ? f.called_by.map((c) => `<li>${esc(refLabel(c))}</li>`).join('') : '<li class="dc"><span>无</span></li>';
@@ -42,50 +43,81 @@ function fnRow(f: FunctionOutlineFn): string {
   </details>`;
 }
 
-/** 文件组 → <details> 文件树（含函数行） */
-function fileNode(fname: string, fns: FunctionOutlineFn[]): string {
-  return `<details class="dc-filegroup" data-file="${esc(fname)}"${fns.length <= 12 ? '' : ''}>
-    <summary><span class="dc-filesym">📄</span><span class="dc-fname">${esc(fname)}</span><span class="dc-count">${fns.length} 函数</span></summary>
-    <div class="dc-fnlist">${fns.map(fnRow).join('')}</div>
+/** 生成目录层的 HTML：只渲染 summary + 空 body（data-lazy 占位，展开时构建文件层） */
+function dirNode(dir: string, fileCount: number, fnCount: number): string {
+  return `<details class="dc-dirgroup" data-dir="${esc(dir)}">
+    <summary><span class="dc-dirsym">📁</span><span class="dc-dname">${esc(dir === '.' ? '（根）' : dir)}</span><span class="dc-count">${fileCount} 文件 · ${fnCount} 函数</span></summary>
+    <div class="dc-filelist" data-lazy="dir:${esc(dir)}" data-dir="${esc(dir)}"></div>
   </details>`;
 }
 
-/** 目录 → <details> 目录树（含文件组） */
-function dirNode(dir: string, files: Map<string, FunctionOutlineFn[]>): string {
-  const fileRows = [...files.keys()].sort().map((f) => fileNode(f, files.get(f)!)).join('');
-  return `<details class="dc-dirgroup" open data-dir="${esc(dir)}">
-    <summary><span class="dc-dirsym">📁</span><span class="dc-dname">${esc(dir === '.' ? '（根）' : dir)}</span><span class="dc-count">${[...files.values()].reduce((a, b) => a + b.length, 0)} 函数</span></summary>
-    <div class="dc-filelist">${fileRows}</div>
-  </details>`;
+/** 构建某目录下的文件层（懒展开时调用）：渲染文件 details（内含 data-lazy 函数层占位） */
+function buildFileList(data: FunctionOutlineData, dir: string): string {
+  const fns = data.functions.filter((f) => (f.dir && f.dir !== '.' ? f.dir : '.') === dir);
+  const byFile = new Map<string, FunctionOutlineFn[]>();
+  for (const f of fns) {
+    const base = f.file.split('/').pop() || f.file;
+    if (!byFile.has(base)) byFile.set(base, []);
+    byFile.get(base)!.push(f);
+  }
+  return [...byFile.keys()].sort().map((name) => {
+    const ffns = byFile.get(name)!;
+    return `<details class="dc-filegroup" data-file="${esc(name)}">
+      <summary><span class="dc-filesym">📄</span><span class="dc-fname">${esc(name)}</span><span class="dc-count">${ffns.length} 函数</span></summary>
+      <div class="dc-fnlist" data-lazy="file:${esc(name)}" data-dir="${esc(dir)}" data-file="${esc(name)}"></div>
+    </details>`;
+  }).join('');
 }
 
-/** 渲染函数级大纲到容器 */
+/** 构建某文件的函数层（懒展开时调用） */
+function buildFnList(data: FunctionOutlineData, dir: string, fileName: string): string {
+  const fns = data.functions.filter(
+    (f) => (f.dir && f.dir !== '.' ? f.dir : '.') === dir && (f.file.split('/').pop() || f.file) === fileName,
+  );
+  return fns.map(fnRow).join('');
+}
+
+/** 渲染函数级大纲到容器（懒加载：目录层常驻，点开才构建子层） */
 export function renderFunctionOutline(el: HTMLElement, data: FunctionOutlineData, feature: string): void {
   if (!data.functions.length) {
     el.innerHTML = `<div class="dc-empty">该 feature（${esc(feature)}）暂无函数级数据。</div>`;
     return;
   }
-  // 目录 → 文件 → 函数 三级组织
-  const byDir = new Map<string, Map<string, FunctionOutlineFn[]>>();
+  // 目录 → (文件数, 函数数)
+  const byDir = new Map<string, { files: Set<string>; fns: number }>();
   for (const f of data.functions) {
     const d = f.dir && f.dir !== '.' ? f.dir : '.';
-    if (!byDir.has(d)) byDir.set(d, new Map());
-    const files = byDir.get(d)!;
-    const base = f.file.split('/').pop() || f.file;
-    if (!files.has(base)) files.set(base, []);
-    files.get(base)!.push(f);
+    if (!byDir.has(d)) byDir.set(d, { files: new Set(), fns: 0 });
+    const b = byDir.get(d)!;
+    b.files.add(f.file.split('/').pop() || f.file);
+    b.fns += 1;
   }
-  const dirRows = [...byDir.keys()].sort().map((d) => dirNode(d, byDir.get(d)!)).join('');
-  const trunc = data.truncated ? `<div class="dc-trunc">⚠ 超过 400 个函数已截断，收窄到某目录可看全部。</div>` : '';
+  const dirRows = [...byDir.keys()].sort()
+    .map((d) => { const b = byDir.get(d)!; return dirNode(d, b.files.size, b.fns); })
+    .join('');
   el.innerHTML = `
     <div class="dc-bar">
       <span class="dc-title">函数级大纲 · ${esc(feature)}</span>
-      <span class="dc-db">${data.functions.length} 函数${data.truncated ? '（截断）' : ''}</span>
+      <span class="dc-db">${data.functions.length} 函数 · ${byDir.size} 目录</span>
     </div>
-    ${trunc}
     <div class="dc-tree" data-role="tree">${dirRows}</div>`;
 
-  // 行内跳转到源码文件：展开函数详情里点「文件 · L..」→ 通过 reveal/api 打开
+  // 懒展开：目录/文件 details 展开时，若其 body 是懒占位则填充下一层
+  el.querySelector<HTMLElement>('[data-role="tree"]')?.addEventListener('toggle', (ev) => {
+    const details = ev.target as HTMLDetailsElement;
+    if (!details.open) return;
+    const lazy = details.querySelector<HTMLElement>('[data-lazy]');
+    if (!lazy) return;
+    const kind = lazy.dataset.lazy!;
+    if (kind.startsWith('dir:')) {
+      lazy.innerHTML = buildFileList(data, lazy.dataset.dir!);
+    } else if (kind.startsWith('file:')) {
+      lazy.innerHTML = buildFnList(data, lazy.dataset.dir!, lazy.dataset.file!);
+    }
+    delete lazy.dataset.lazy; // 已构建，后续 toggle 不重复
+  });
+
+  // 行内跳转到源码文件
   el.querySelectorAll<HTMLElement>('[data-role="gotofile"]').forEach((node) => {
     node.addEventListener('click', () => {
       const fn = node.closest<HTMLElement>('.dc-fn');
