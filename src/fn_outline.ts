@@ -102,11 +102,15 @@ export function renderFunctionOutline(el: HTMLElement, data: FunctionOutlineData
     </div>
     <div class="dc-tree" data-role="tree">${dirRows}</div>`;
 
-  // 懒展开：目录/文件 details 展开时，若其 body 是懒占位则填充下一层
-  el.querySelector<HTMLElement>('[data-role="tree"]')?.addEventListener('toggle', (ev) => {
-    const details = ev.target as HTMLDetailsElement;
-    if (!details.open) return;
-    const lazy = details.querySelector<HTMLElement>('[data-lazy]');
+  // 懒展开：点击 summary 才构建其下一层（click 委托，比 toggle 冒泡更可靠）。
+  // 用 `:scope > [data-lazy]` 只取**直接子**占位——避免多级嵌套时 querySelector 深度
+  // 误命中文件层/函数层占位（那是导致「只有几个能点动」的根因）。构建后删占位。
+  el.querySelector<HTMLElement>('[data-role="tree"]')?.addEventListener('click', (ev) => {
+    const sum = (ev.target as HTMLElement).closest?.('summary');
+    if (!sum) return;
+    const detail = sum.closest('details') as HTMLDetailsElement | null;
+    if (!detail) return;
+    const lazy = detail.querySelector<HTMLElement>(':scope > [data-lazy]');
     if (!lazy) return;
     const kind = lazy.dataset.lazy!;
     if (kind.startsWith('dir:')) {
@@ -114,7 +118,7 @@ export function renderFunctionOutline(el: HTMLElement, data: FunctionOutlineData
     } else if (kind.startsWith('file:')) {
       lazy.innerHTML = buildFnList(data, lazy.dataset.dir!, lazy.dataset.file!);
     }
-    delete lazy.dataset.lazy; // 已构建，后续 toggle 不重复
+    delete lazy.dataset.lazy; // 已构建，后续点击不重复
   });
 
   // 行内跳转到源码文件
