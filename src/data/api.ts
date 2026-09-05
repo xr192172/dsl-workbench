@@ -92,6 +92,8 @@ export interface FunctionOutlineFn {
   feature_name?: string;
   /** 文件职责聚合（SemanticFile.responsibility，展开函数卡用） */
   file_responsibility?: string;
+  /** 函数上方语义化注释（源码 @fnhash 块或手写块提出来展示） */
+  doc?: string;
 }
 export interface FunctionOutlineData {
   feature?: string;

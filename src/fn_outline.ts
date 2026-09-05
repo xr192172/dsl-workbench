@@ -27,6 +27,7 @@ function fnRow(f: FunctionOutlineFn): string {
   const resp = f.file_responsibility
     ? `<div class="dc-responsibility" title="该文件职责（DSL）">${esc(f.file_responsibility)}</div>`
     : '';
+  const doc = f.doc ? `<div class="dc-doc" title="函数语义注释（源码提取）">💬 ${esc(f.doc)}</div>` : '';
   return `<details class="dc-fn" data-fnname="${esc(f.name)}" data-file="${esc(f.file)}" data-line="${f.start_line}">
     <summary>
       ${crumb}
@@ -37,6 +38,7 @@ function fnRow(f: FunctionOutlineFn): string {
     </summary>
     <div class="dc-fndetail">
       ${resp}
+      ${doc}
       <div class="dc-sig">${f.signature ? esc(f.signature) : esc(f.qualified_name || f.name)}</div>
       <div class="dc-file" data-role="gotofile">${esc(f.file)} · L${f.start_line}-${f.end_line}</div>
       ${f.recursive ? '<div class="dc-recnote">⚠ 此函数调用了它自己（自递归 / 回环）。</div>' : ''}
