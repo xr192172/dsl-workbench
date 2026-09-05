@@ -14,6 +14,7 @@ import { resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
 import { API_BASE, resolveLiveSource, resolveLiveSourceFor, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, revealFile, traceExec, gatewayStatus, chatCompletion, checkMonolith, checkArchLayer, importProjectFromFiles, importProjectFromPath, renderArchifyDemo } from './data/api';
 import type { ArchifyDemoResult, ArchifyTreeInput } from './data/api';
+import { openFnOutline } from './fn_outline';
 import type { TraceStep, FeatureMeta } from './data/api';
 import type { CodeChange, GatewayStatus } from './data/api';
 import type { DataSource } from './data/sources';
@@ -2347,6 +2348,25 @@ function bindStatic() {
 
   $('#archify-demo')!.addEventListener('click', openArchifyDemo);
   $('#archify-close')!.addEventListener('click', () => { $('#archify')!.hidden = true; });
+  // 函数级大纲悬浮抽屉：点击打开（首次拉取）→ 隐藏
+  const fnBox = $('#fn-outline')!;
+  const fnBody = $('#fn-outline-body')!;
+  $('#fn-outline-btn')!.addEventListener('click', () => {
+    const opening = fnBox.hidden;
+    if (!opening) { fnBox.hidden = true; return; }
+    fnBox.hidden = false;
+    // 首次打开真正拉数据；重复打开但已加载则只显示
+    if (!fnBody.dataset.loaded || fnBody.dataset.forFeature !== currentFeature) {
+      delete fnBody.dataset.loaded;
+      void openFnOutline(fnBody, { feature: currentFeature, projectDir: currentProjectDir })
+        .then(() => { fnBody.dataset.loaded = '1'; fnBody.dataset.forFeature = currentFeature ?? ''; })
+        .catch(() => { delete fnBody.dataset.loaded; });
+    }
+  });
+  $('#fn-outline-close')!.addEventListener('click', () => { fnBox.hidden = true; });
+  // 项目切换时，函数抽屉缓存失效（下次打开重拉）
+  const invalidateFn = () => { delete fnBody.dataset.loaded; };
+  window.addEventListener('dslw-feature-changed', invalidateFn);
   // 图类型切换：5 类 showcase 已一次生成，只切 iframe，不重 POST
   $('#archify-type')!.addEventListener('change', (e) => {
     const t = (e.currentTarget as HTMLSelectElement).value as ArchifyDiagramType;

@@ -1716,6 +1716,60 @@ button { font-family: inherit; }
 }
 .note.is-sel .note-text { outline: 1.5px dashed var(--dslw-brand); outline-offset: 3px; }
 
+/* ===== 函数级大纲悬浮抽屉 ===== */
+.dslw-fnoutline {
+  position: fixed; top: 64px; right: 16px; bottom: 16px; width: 440px; max-width: 88vw;
+  z-index: 90; display: flex; flex-direction: column;
+  background: #0B1733; border: 1px solid #20304f; border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.45);
+  overflow: hidden;
+}
+.dslw-fnoutline[hidden] { display: none; }
+.dslw-fnoutline-box { display: flex; flex-direction: column; height: 100%; }
+.dslw-fnoutline-bar {
+  display: flex; align-items: center; padding: 10px 14px; gap: 8px;
+  background: #0E1D3F; border-bottom: 1px solid #1a2a4a;
+}
+.dslw-fnoutline-title { font-weight: 600; font-size: 14px; color: #e8f1ff; flex: 1; }
+.dslw-fnoutline-close {
+  background: transparent; border: 0; color: #94A3B8; font-size: 17px; cursor: pointer; padding: 4px 8px; border-radius: 8px;
+}
+.dslw-fnoutline-close:hover { background: rgba(255,255,255,.08); color: #e8f1ff; }
+.dslw-fnoutline-body { flex: 1; overflow: auto; }
+
+/* 树内元素 */
+.dc-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #16254a; }
+.dc-title { font-size: 13px; font-weight: 600; color: #dbe7ff; flex: 1; }
+.dc-db { font-size: 12px; color: #7c8bb0; }
+.dc-trunc { padding: 8px 14px; font-size: 12px; color: #f59e0b; background: rgba(245,158,11,.08); }
+.dc-tree { padding: 8px 6px 16px; }
+.dc-dirgroup, .dc-filegroup, .dc-fn { border-bottom: 1px solid rgba(255,255,255,.05); }
+.dc-dirgroup > summary, .dc-filegroup > summary, .dc-fn > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; color: #cddbf5; font-size: 13px;
+}
+.dc-dirgroup > summary:hover, .dc-filegroup > summary:hover, .dc-fn > summary:hover { background: rgba(255,255,255,.04); }
+.dc-dirsym, .dc-filesym { font-size: 14px; }
+.dc-dname, .dc-fname { font-weight: 600; }
+.dc-count { margin-left: auto; font-size: 11px; color: #7c8bb0; }
+.dc-filelist, .dc-fnlist { margin: 2px 0 4px 18px; border-left: 1px solid #1c2c50; padding-left: 8px; }
+.dc-fnname { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+.dc-fnln { font-size: 11px; color: #5d74a3; }
+.dc-fnstat { margin-left: auto; font-size: 11px; color: #5d74a3; }
+.dc-recur { font-size: 10px; color: #f59e0b; border: 1px solid rgba(245,158,11,.4); border-radius: 10px; padding: 1px 7px; }
+.dc-fndetail { padding: 8px 12px 12px 26px; }
+.dc-sig { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: #bfe3ff; white-space: pre-wrap; word-break: break-all; }
+.dc-file { font-size: 11.5px; color: #6ea8dc; margin: 4px 0 8px; cursor: pointer; }
+.dc-file:hover { color: #93c5fd; text-decoration: underline; }
+.dc-recnote { font-size: 12px; color: #f59e0b; margin-bottom: 8px; }
+.dc-cols { display: flex; gap: 12px; }
+.dc-col { flex: 1; min-width: 0; }
+.dc-colhead { font-size: 11px; color: #7c8bb0; margin-bottom: 4px; }
+.dc-col ul { margin: 0; padding: 0; list-style: none; }
+.dc-col li { font-size: 11.5px; color: #b7c8e4; padding: 2px 4px; border-radius: 6px; }
+.dc-col li:hover { background: rgba(255,255,255,.05); }
+.dc-col li.dc span { color: #4b5f85; }
+.dc-loading, .dc-empty { padding: 40px 20px; text-align: center; color: #7c8bb0; font-size: 13px; }
+
 #note-draft { pointer-events: none; }
 
 /* 左上角迷你悬浮工具栏（仅批注层开启时显示：hidden 需显式压过 display:flex） */

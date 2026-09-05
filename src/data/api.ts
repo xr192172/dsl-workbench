@@ -64,6 +64,46 @@ export async function getFeatureDsl(feature: string): Promise<unknown> {
 }
 
 /* ============================================================
+   函数级大纲：GET /api/function-outline（把符号缓存汇聚成 目录→文件→函数 树，
+   每函数带 calls/called_by/recursive）。只读派生，不写回任何存储。
+   ============================================================ */
+export interface FuncCallRef {
+  fn_id: string;
+  name: string;
+  file: string;
+  line: number;
+  cross: boolean;
+}
+export interface FunctionOutlineFn {
+  id: string;
+  name: string;
+  kind: string;
+  qualified_name: string;
+  signature?: string;
+  file: string;
+  dir: string;
+  start_line: number;
+  end_line: number;
+  calls: FuncCallRef[];
+  called_by: FuncCallRef[];
+  recursive: boolean;
+}
+export interface FunctionOutlineData {
+  feature?: string;
+  source_root?: string;
+  db_file: string;
+  generated_at: number;
+  truncated?: boolean;
+  functions: FunctionOutlineFn[];
+}
+/** GET /api/function-outline?feature=&project_dir=：函数级大纲（目录→文件→函数） */
+export async function getFunctionOutline(feature: string, projectDir?: string | null): Promise<FunctionOutlineData> {
+  const q = new URLSearchParams({ feature });
+  if (projectDir) q.set('project_dir', projectDir);
+  return api('/api/function-outline?' + q.toString());
+}
+
+/* ============================================================
    演示模式：POST /api/archify-demo（把编辑 IR 树交给数据处理层 → feature 级聚合 → 官方 HTML）
    只读派生：后端入口先经 adaptIRTree 把编辑 IR（IRView/IRNode 渲染形状）显式适配成
    ArchifyTreeNode 数据层契约形状（剥离渲染字段、只搬运投影原料），再 aggregateToProjView

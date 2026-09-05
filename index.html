@@ -111,6 +111,7 @@
 
           <div class="dslw-toolbar-divider"></div>
 
+          <button class="dslw-btn dslw-btn-ghost" id="fn-outline-btn" title="函数级大纲：目录→文件→函数，每函数签名 / 调用 / 被谁调用（只读）"><i data-lucide="list-tree"></i><span class="lbl">函数</span></button>
           <button class="dslw-btn dslw-btn-ghost" id="archify-demo" title="把当前视图投影成架构图 / 泳道图 / 时序图等官方视图（只读，不写回真源）"><i data-lucide="sparkles"></i><span class="lbl">图模式</span></button>
           <button class="dslw-btn dslw-btn-ghost" id="ai-regenerate"><i data-lucide="sparkles"></i><span class="lbl">AI 重新生成</span></button>
           <button class="dslw-btn dslw-btn-primary" id="sync-finalize"><i data-lucide="check"></i><span class="lbl">定稿同步</span></button>
@@ -213,6 +214,17 @@
         <div class="dslw-archify-stage" id="archify-stage"><!-- 动态：官方 HTML iframe --></div>
       </div>
     </div>
+
+    <!-- 函数级大纲悬浮抽屉（目录 → 文件 → 函数；只读，不写回任何存储） -->
+    <aside class="dslw-fnoutline" id="fn-outline" role="dialog" aria-label="函数级大纲" hidden>
+      <div class="dslw-fnoutline-box">
+        <div class="dslw-fnoutline-bar">
+          <span class="dslw-fnoutline-title">函数级大纲</span>
+          <button class="dslw-fnoutline-close" id="fn-outline-close" aria-label="关闭">✕</button>
+        </div>
+        <div class="dslw-fnoutline-body" id="fn-outline-body"><!-- 动态：函数树 --></div>
+      </div>
+    </aside>
   </main>
   <script type="module" src="/src/main.ts"></script>
 </body>
