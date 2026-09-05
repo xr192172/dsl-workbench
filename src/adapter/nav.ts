@@ -78,7 +78,6 @@ const GAP_ZH: Record<string, string> = {
 function stepPanel(s: NavStep, featureLabel: string, gaps: NavGap[] = []): IRPanel {
   const ins = pinNames(s.inputs);
   const outs = pinNames(s.outputs);
-  const noPins = ins.length === 0 && outs.length === 0;
   const gapIssues: IRIssue[] = gaps.map((g, i) => ({
     id: `flow_gap_${i}_${s.title}_${g.kind}`,
     tag: '管线缺口',
@@ -93,18 +92,10 @@ function stepPanel(s: NavStep, featureLabel: string, gaps: NavGap[] = []): IRPan
     subtitle: featureLabel,
     statusText: '实现路径的一步',
     explain: s.detail ? { what: s.detail, why: '这步发生什么、数据从哪来到哪去。再下钻可看这步涉及的源码文件。' } : undefined,
-    issues: [
-      ...gapIssues,
-      ...(noPins
-        ? [{
-            id: `pin_none_${s.title}`,
-            tag: '数据形态',
-            tagCls: 'dslw-tag-info',
-            title: '未投影出/入边',
-            desc: '该步骤涉及文件没有可投影的契约签名（或文件为空壳），无法判断这步「吃什么、吐什么」，因此不参与类型匹配的数据流推导；步骤顺序仍以顺序承接边展示。',
-          }]
-        : []),
-    ],
+    // 仅列「管线缺口」（severe，真要处理的）为待改进项；「无契约签名」只是数据形态缺失旁注，
+    // 非缺陷——放 issues 会让右侧问题面板刷屏（大量步骤文件本就没有可投影签名）。投影缺料
+    // 由卡片 io 空态自然表达，不占待改进项。
+    issues: gapIssues,
     params: [],
     io: ins.length || outs.length ? { input: ins.join('、'), output: outs.join('、') } : undefined,
     code: (s.involves || []).map((p, i) => ({
