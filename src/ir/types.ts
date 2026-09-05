@@ -67,6 +67,8 @@ export interface IRNode {
   panel?: IRPanel;
   /** 该卡对应的源码文件相对路径（L4 文件视图/真实 DSL 文件节点）→ 供「跳转到文件」在文件管理器中定位 */
   file?: string;
+  /** 本节点自有决策（单点所有；上层向上并集投影不复制，渲染时递归收集后代折行） */
+  decisions?: IRNodeDecision[];
 }
 
 export interface IREdge {
@@ -80,6 +82,8 @@ export interface IREdge {
   active?: boolean;
   // 轻量边（如 L3 的顺序承接边）：细灰、无箭头、不画标签，只保证管线视觉连续
   light?: boolean;
+  // 边级设计意图（overlay 缺口③落进 base edge.intent）：A 为何依赖 B / 边界归属
+  intent?: { reason?: string; boundary?: string };
 }
 
 export interface IRPanel {
@@ -130,6 +134,18 @@ export interface IRDecision {
   status: string;
 }
 
+/** 设计决策（单点所有：只挂该节点自己定的事；上层「向上并集」投影时不复制，靠递归收集去展示）。
+ *  镜像后端 NodeDecision 的展示子集（summary/rationale/status/author/updated_at + 版本史）。 */
+export interface IRNodeDecision {
+  summary: string;
+  rationale?: string;
+  status?: string;
+  thread?: string;
+  author?: string;
+  updated_at?: string;
+  versions?: Array<{ at: string; author?: string; summary: string }>;
+}
+
 // 一个项目 = 多个根视图（这里先支持单根 + 递归细分）
 export interface IRProject {
   id: string;
@@ -137,4 +153,13 @@ export interface IRProject {
   status: string;
   root: IRView;
   datasource: string;
+  // 结构化目标/方向（feature 级，来自 base meta.goals，overlay 缺口④）
+  goals?: IRGoal[];
+}
+
+export interface IRGoal {
+  id?: string;
+  title: string;
+  description?: string;
+  status?: string;
 }

@@ -109,19 +109,9 @@
             <button class="dslw-zoom-btn" id="zoom-in" title="放大"><i data-lucide="plus"></i></button>
           </div>
 
-          <div class="dslw-segmented" id="view-toggle">
-            <button class="dslw-seg-btn active" data-view="global">全局视图</button>
-            <button class="dslw-seg-btn" data-view="detail">详细视图</button>
-          </div>
-
-          <div class="dslw-segmented" id="layout-toggle" title="排版模板：紧凑网格(平铺居中) / 分层流 / 径向同心(中心外扩)">
-            <button class="dslw-seg-btn active" data-layout="grid">网格</button>
-            <button class="dslw-seg-btn" data-layout="flow">流向</button>
-            <button class="dslw-seg-btn" data-layout="radial">径向</button>
-          </div>
-
           <div class="dslw-toolbar-divider"></div>
 
+          <button class="dslw-btn dslw-btn-ghost" id="archify-demo" title="把当前视图投影成架构图 / 泳道图 / 时序图等官方视图（只读，不写回真源）"><i data-lucide="sparkles"></i><span class="lbl">图模式</span></button>
           <button class="dslw-btn dslw-btn-ghost" id="ai-regenerate"><i data-lucide="sparkles"></i><span class="lbl">AI 重新生成</span></button>
           <button class="dslw-btn dslw-btn-primary" id="sync-finalize"><i data-lucide="check"></i><span class="lbl">定稿同步</span></button>
         </div>
@@ -200,6 +190,29 @@
     <aside class="dslw-srcedit" id="srcedit" role="dialog" aria-label="来源接线编辑器" hidden>
       <!-- 动态渲染 -->
     </aside>
+
+    <!-- 演示模式 · Archify 官方视图（后端交付交互式 HTML，iframe 展示；只读不写回） -->
+    <div class="dslw-archify" id="archify" role="dialog" aria-label="Archify 演示视图" hidden>
+      <div class="dslw-archify-box">
+        <div class="dslw-archify-bar">
+          <span class="dslw-archify-title">Archify 演示</span>
+          <span class="dslw-archify-badge" id="archify-badge"></span>
+          <span style="flex:1"></span>
+          <label class="dslw-archify-preset-wrap" title="图类型（5 类 showcase，不同的图，非换主题）">
+            <span class="dslw-archify-preset-label">图</span>
+            <select class="dslw-archify-preset" id="archify-type">
+              <option value="architecture">架构图</option>
+              <option value="workflow">泳道图</option>
+              <option value="sequence">时序图</option>
+              <option value="dataflow">数据流</option>
+              <option value="lifecycle">生命周期</option>
+            </select>
+          </label>
+          <button class="dslw-archify-close" id="archify-close" aria-label="关闭">✕</button>
+        </div>
+        <div class="dslw-archify-stage" id="archify-stage"><!-- 动态：官方 HTML iframe --></div>
+      </div>
+    </div>
   </main>
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -8,11 +8,12 @@
 import './styles/app.css';
 import { createIcons, icons as lucideIcons } from 'lucide';
 import type {
-  IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam,
+  IRNode, IREdge, IRPanel, IRProject, IRView, IRStatus, IRParam, IRGoal, IRNodeDecision, IRIssue,
 } from './ir/types';
 import { resolveNavSource } from './data/sources';
 import { normalizeProject } from './adapter/normalize';
-import { resolveLiveSource, resolveLiveSourceFor, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, revealFile, traceExec, gatewayStatus, chatCompletion, checkMonolith, checkArchLayer, importProjectFromFiles, importProjectFromPath } from './data/api';
+import { API_BASE, resolveLiveSource, resolveLiveSourceFor, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, revealFile, traceExec, gatewayStatus, chatCompletion, checkMonolith, checkArchLayer, importProjectFromFiles, importProjectFromPath, renderArchifyDemo } from './data/api';
+import type { ArchifyDemoResult, ArchifyTreeInput } from './data/api';
 import type { TraceStep, FeatureMeta } from './data/api';
 import type { CodeChange, GatewayStatus } from './data/api';
 import type { DataSource } from './data/sources';
@@ -60,8 +61,6 @@ const state = {
   panX: 0,
   panY: 0,
   selectedId: '',
-  viewMode: 'global' as 'global' | 'detail',
-  layoutTemplate: 'grid' as 'radial' | 'flow' | 'grid',
   tab: 'issues' as PanelTab,
   safeMode: true,
   registryOpen: false,
@@ -126,8 +125,9 @@ let health: HealthReport = {
 // 上次真回放的执行轨迹（绑定节点，避免换卡后串台）；null = 无真实轨迹（纯模拟/未运行）
 let lastTrace: { nodeId: string; steps: TraceStep[] } | null = null;
 
-/** 已做过「分层流布局」的视图 id：只在首次进入时排一次版，拖拽后不再重排 */
+/** 已做过「网格排版」的视图 id：只在首次进入时排一次版，拖拽后不再重排 */
 const layoutDone = new Set<string>();
+
 
 const viewport = $('#canvas-viewport')!;
 const world = $('#canvas-world') as HTMLElement;
@@ -1227,130 +1227,6 @@ function avoidVerticalOverlap() {
   }
 }
 
-/* ================= 分层流自动布局 =================
-   按 flow 边的流向把节点排成「输入 → 工序 → 输出」的层级网格：
-   · 无入边的节点在第 0 列；其余节点放在最大前驱 +1 的列
-   · 同列节点在 Y 向垂直堆叠（居中），列间水平分隔，消除重叠与错排 */
-// 判断是否为作者手摆坐标：多数节点带坐标，且 x/y 横向纵向都明显展开（多列多行、面积大）。
-// 手摆的「分区传送带」/「分区横带」布局语义更强，不动它；只有坐标缺失/全叠原点的自动图才走网格。
-function authoredLayout(view: IRView): boolean {
-  const nodes = view.nodes;
-  const nonOrigin = nodes.filter((n) => n.x !== 0 || n.y !== 0);
-  if (nonOrigin.length < nodes.length * 0.8) return false;
-  const xs = nonOrigin.map((n) => n.x);
-  const ys = nonOrigin.map((n) => n.y);
-  const spanX = Math.max(...xs) - Math.min(...xs);
-  const spanY = Math.max(...ys) - Math.min(...ys);
-  const distinctX = new Set(xs.map((v) => Math.round(v))).size;
-  const distinctY = new Set(ys.map((v) => Math.round(v))).size;
-  return spanX >= 120 && spanY >= 80 && distinctX >= 2 && distinctY >= 2;
-}
-// 拓扑分层：按 flow 边把每个节点标成「第几层」——入度为 0 的源在第 0 层，
-// 其余节点 = 最大前驱层 + 1；孤立/环路节点归到最后一层。radial / grid / flow 共用。
-function computeLevels(view: IRView): Map<string, number> {
-  const nodes = view.nodes;
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const indeg = new Map<string, number>();
-  const succ = new Map<string, string[]>();
-  nodes.forEach((n) => { indeg.set(n.id, 0); succ.set(n.id, []); });
-  view.edges.forEach((e) => {
-    if (byId.has(e.from) && byId.has(e.to) && e.kind !== 'contains') {
-      indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
-      succ.get(e.from)!.push(e.to);
-    }
-  });
-  const level = new Map<string, number>();
-  const queue: string[] = [];
-  nodes.forEach((n) => { if ((indeg.get(n.id) ?? 0) === 0) { level.set(n.id, 0); queue.push(n.id); } });
-  let head = 0;
-  while (head < queue.length) {
-    const id = queue[head++];
-    for (const t of succ.get(id)!) {
-      const nl = (level.get(id) ?? 0) + 1;
-      if (nl > (level.get(t) ?? 0)) level.set(t, nl);
-      indeg.set(t, (indeg.get(t) ?? 0) - 1);
-      if ((indeg.get(t) ?? 0) === 0) queue.push(t);
-    }
-  }
-  const maxLevelNow = level.size ? Math.max(...Array.from(level.values())) : -1;
-  nodes.forEach((n) => { if (!level.has(n.id)) level.set(n.id, maxLevelNow + 1); });
-  return level;
-}
-
-// 分层流布局：无入边在第 0 列，其余在最大前驱 +1 列；同列垂直堆叠，列间水平分隔。
-function layeredLayout(view: IRView) {
-  const nodes = view.nodes;
-  if (nodes.length < 2) return;
-  // 已具备作者手摆坐标（x/y 横向纵向都有明显展开，如「上下文传送带」的纵向分区横带）→ 尊重原样，
-  // 避免用纯拓扑网格覆盖掉精心编组；只有坐标缺失/全部叠在原点时才走自动分层网格。
-  if (authoredLayout(view)) return;
-  const level = computeLevels(view);
-  const cols = new Map<number, IRNode[]>();
-  nodes.forEach((n) => {
-    const l = level.get(n.id) ?? 0;
-    const arr = cols.get(l) || []; arr.push(n); cols.set(l, arr);
-  });
-  const spacingX = 300, gapY = 40, padX = 80, padY = 90;
-  let maxX = 0, maxY = 0;
-  Array.from(cols.keys()).sort((a, b) => a - b).forEach((l) => {
-    const column = cols.get(l)!;
-    const x = padX + l * spacingX;
-    let y = padY;
-    column.forEach((n) => {
-      n.x = x; n.y = y;
-      const h = state.heights.get(n.id) ?? n.h;
-      y += h + gapY;
-    });
-    maxX = Math.max(maxX, x + Math.max(...column.map((n) => Math.min(n.w, 240) || 0)));
-    maxY = Math.max(maxY, y - gapY);
-  });
-  view.width = Math.max(view.width, maxX + padX);
-  view.height = Math.max(view.height, maxY + padY);
-}
-
-// 径向同心布局：源节点(入度 0，第 0 层)在最内环，越往下游越往外扩成同心环。
-// · 每环 = 同一拓扑深度的所有节点，绕圆心均匀分布
-// · 每层起始角错开一个相位，避免「单节点环全落在正上方」把线性管线坍缩成一条竖线，
-//   让连续层在圆周上螺旋展开，整体呈圆润的「中心外扩」扇形 / 同心圆
-// · 环半径严格递增（考虑上一环最远节点 + 卡片半宽），保证环与环不套叠
-function radialLayout(view: IRView) {
-  const nodes = view.nodes;
-  if (nodes.length < 2) return;
-  const level = computeLevels(view);
-  const byLevel = new Map<number, IRNode[]>();
-  nodes.forEach((n) => {
-    const l = level.get(n.id) ?? 0;
-    const arr = byLevel.get(l) || []; arr.push(n); byLevel.set(l, arr);
-  });
-  const cardW = (n: IRNode) => Math.min(n.w || 240, 240);
-  const R0 = 200, DR = 320, PHASE = 0.62; // 每层起始角弧度，让单节点层在不同方向展开
-  let prevReach = 0; // 上一环最远节点中心到圆心的距离 + 半宽
-  for (const [l, ring] of Array.from(byLevel.entries()).sort((a, b) => a[0] - b[0])) {
-    const count = ring.length;
-    const avgW = ring.reduce((s, n) => s + cardW(n), 0) / count;
-    // 基础半径 = 同心圆递进；再与"同环相邻不重叠"所需半径、以及上一环外沿取较大者
-    let r = R0 + l * DR;
-    const need = count > 1 ? (avgW + 130) / (2 * Math.sin(Math.PI / count)) : 140;
-    r = Math.max(r, need);
-    if (r < prevReach + 150) r = prevReach + 150;
-    const start = -Math.PI / 2 + l * PHASE; // 错开一层相位
-    let reach = 0;
-    ring.forEach((n, i) => {
-      const ang = start + (count === 1 ? 0 : (i / count) * Math.PI * 2);
-      n.x = Math.cos(ang) * r;
-      n.y = Math.sin(ang) * r;
-      state.pos.set(n.id, { x: n.x, y: n.y });
-      reach = Math.max(reach, r + cardW(n) / 2);
-    });
-    prevReach = reach;
-  }
-  let maxR = 260;
-  nodes.forEach((n) => { maxR = Math.max(maxR, Math.hypot(n.x, n.y) + cardW(n) / 2); });
-  const C = maxR + 150;
-  view.width = C * 2;
-  view.height = C * 2;
-}
-
 // 规整矩阵平铺：行优先排布，每行固定列数(2..8)、行高取该行最高卡，同行对齐成规整行列（九宫格式）。
 // · 自动选列数让整体纵横比贴合视口 → 内容铺满不浪费空白，且卡片尽量保持原生大小不被 fit 压扁
 // · 行列规整：同列纵向对齐、同行横向对齐，一眼可扫，不再"按最短列瀑布流"堆成一条长条
@@ -1392,35 +1268,10 @@ function gridLayout(view: IRView) {
   view.width = cols * CW + (cols - 1) * GX + PAD * 2;
   view.height = rowH.reduce((s, x) => s + x, 0) + (rows - 1) * GY + PAD * 2;
 }
-
-// 排版模板入口：radial=径向同心(中心外扩) / flow=分层流(尊重作者手摆) / grid=紧凑网格
-function runLayout(view: IRView, template: 'radial' | 'flow' | 'grid') {
-  if (template === 'radial') radialLayout(view);
-  else if (template === 'grid') gridLayout(view);
-  else layeredLayout(view);
-}
 function ensureLayout(view: IRView) {
   if (layoutDone.has(view.id)) return;
-  runLayout(view, state.layoutTemplate);
+  gridLayout(view);
   layoutDone.add(view.id);
-}
-
-// 切换排版模板：清空布局标记并对当前视图重排（覆盖既有坐标），再整画重建。
-function applyLayoutTemplate(t: 'radial' | 'flow' | 'grid') {
-  if (state.layoutTemplate === t) return null;
-  state.layoutTemplate = t;
-  $('#layout-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
-    b.classList.toggle('active', b.dataset.layout === t));
-  const view = currentView();
-  layoutDone.delete(view.id);
-  // 覆盖式模板直接重排；flow 尊重作者手摆（authoredLayout 内部判断）
-  if (t !== 'flow') for (const n of view.nodes) { n.x = 0; n.y = 0; state.pos.delete(n.id); }
-  runLayout(view, t);
-  renderAll();
-  fitToView();
-  const names: Record<string, string> = { radial: '径向同心', flow: '分层流', grid: '紧凑网格' };
-  toast(`已切换排版模板：${names[t]}`, 'layout-grid');
-  return t;
 }
 
 /* ================= 小地图 ================= */
@@ -1511,13 +1362,6 @@ function focusOn(id: string, zoom = 1.4) {
   state.panY = viewport.clientHeight / 2 - cy * state.zoom;
   applyTransform();
 }
-function applyViewMode(mode: 'global' | 'detail') {
-  state.viewMode = mode;
-  if (mode === 'global') fitToView();
-  else if (state.selectedId) focusOn(state.selectedId);
-  $('#view-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
-    b.classList.toggle('active', b.dataset.view === mode));
-}
 
 /* ================= 导航：下钻 / 回退 / 换数据源 ================= */
 function breadcrumb() {
@@ -1536,6 +1380,8 @@ function breadcrumb() {
 }
 function goToView(view: IRView, id: string, label: string) {
   ensureLayout(view);
+  // 导航层级变化 → 图模式改出该层图，作废旧 manifest（防 overlay 开着时切到旧层）
+  archifyManifest = null;
   // 把节点坐标(map by id)重置为当前视图新坐标（不同来源 id 可能不同）
   state.pos = new Map(view.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   // 避免 crumbs 重复（被 drill 调用时 id 唯一；被 breadcrumb 复用）
@@ -1543,7 +1389,7 @@ function goToView(view: IRView, id: string, label: string) {
   state.selectedId = '';
   state.stack.push(view);
   renderAll();
-  applyViewMode('global');
+  fitToView();
 }
 function backTo(id: string) {
   const idx = state.stack.findIndex((v) => v.id === id);
@@ -1554,7 +1400,7 @@ function backTo(id: string) {
   state.pos = new Map(v.nodes.map((n) => [n.id, { x: n.x, y: n.y }]));
   state.selectedId = '';
   renderAll();
-  applyViewMode('global');
+  fitToView();
 }
 function drill(id: string) {
   const n = currentView().nodes.find((x) => x.id === id);
@@ -1585,7 +1431,6 @@ function jumpToNode(nodeId: string, nodeLabel?: string) {
   renderAll();                                     // 在当前视图栈下重建沙盘
   selectNode(nodeId, { suppressToast: true });     // 选中该卡（高亮 + 面板）
   focusOn(nodeId);                                 // 聚焦居中放大
-  applyViewMode('detail');
   toast(`已定位到变化的卡：${nodeLabel || findNodeById(nodeId)?.label || nodeId}`, 'locate-fixed');
 }
 function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown, base = false) {
@@ -1607,7 +1452,7 @@ function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown, ba
   // 阶段 B · P0：对当前原始 DSL 当场校验，画布据此标红节点/边
   state.validation = state.rawDsl !== undefined ? validateDSL(state.rawDsl) : null;
   renderAll();
-  applyViewMode('global');
+  fitToView();
   renderValidationBanner();
   $(`.dslw-project-name`)!.textContent = p.title;
   updateSideBadges();
@@ -1621,6 +1466,84 @@ function loadProject(p: IRProject, fromCrumbsReset = false, rawDsl?: unknown, ba
 function explainSummary(p: IRPanel): string {
   return p.explain?.what ? `${esc(p.explain.what)}${p.explain?.why ? ` · ${esc(p.explain.why)}` : ''}` : '';
 }
+/** 该节点关联边的设计意图（overlay ③）：边级意图挂在边上，此处按该节点聚合展示
+ *  出边=本节点依赖谁（▸依赖），入边=谁依赖本节点（◂被依赖）——绑定层级=该节点的一跳关系
+ *  依赖门禁：只在真依赖边（非 contains、非 light/展示边）上展示；顺序承接等展示边永不承载意图 */
+function incidentIntentsHtml(nodeId: string): string {
+  const view = currentView();
+  const labelOf = new Map(view.nodes.map((n) => [n.id, n.label]));
+  const inc = view.edges
+    .filter((e) =>
+      (e.from === nodeId || e.to === nodeId) &&
+      e.kind !== 'contains' && !e.light &&
+      !!e.intent && !!(e.intent.reason || e.intent.boundary))
+    .map((e) => {
+      const out = e.from === nodeId;
+      const neighbor = labelOf.get(out ? e.to : e.from) ?? (out ? e.to : e.from);
+      return { out, neighbor, reason: e.intent!.reason, boundary: e.intent!.boundary };
+    });
+  if (!inc.length) return '';
+  const row = (x: { out: boolean; neighbor: string; reason?: string; boundary?: string }) =>
+    `<div class="dslw-flowcard-row"><span class="dslw-flowcard-node">${x.out ? '▸依赖' : '◂被依赖'} <b>${esc(x.neighbor)}</b></span><span class="dslw-flowcard-via">${esc(x.reason ?? '')}${x.boundary ? ` · 边界:${esc(x.boundary)}` : ''}</span></div>`;
+  return `<div class="dslw-flowcard">${inc.map(row).join('')}</div>`;
+}
+
+/** 向上并集投影：本节点自有决策 + 全部后代（递归 children.nodes）——可读层不复制，渲染时从稳定叶子并集上来 */
+function collectDecisions(n: IRNode): IRNodeDecision[] {
+  const own = n.decisions ?? [];
+  const sub = (n.children?.nodes ?? []).flatMap(collectDecisions);
+  return [...own, ...sub];
+}
+
+/** 待改进项（问题/改进面）向上并集：本节点 panel.issues + 全部后代——「软件顶部=整体，功能层=该功能」的下钻依据 */
+function collectIssues(n: IRNode): Array<{ issue: IRIssue; fromOwn: boolean }> {
+  const own = (n.panel?.issues ?? []).map((issue) => ({ issue, fromOwn: true }));
+  const sub = (n.children?.nodes ?? []).flatMap(collectIssues);
+  return [...own, ...sub];
+}
+
+/** 问题清单展示（含并集）：own 带操作按钮、后代只读并标「下层」 */
+function unionIssueList(union: Array<{ issue: IRIssue; fromOwn: boolean }>): string {
+  if (!union.length) return `<div class="dslw-empty">✓ 此节点与下层暂无待处理问题</div>`;
+  return union
+    .map(({ issue: iss, fromOwn }) => `
+    <div class="dslw-issue ${iss.severe ? 'severe' : ''} ${iss.resolved ? 'resolved' : ''}" data-issue="${iss.id}">
+      <div class="dslw-issue-head"><span class="dslw-badge ${iss.tagCls}">${esc(iss.tag)}</span><span class="dslw-issue-title">${esc(iss.title)}</span>${fromOwn ? '' : '<span class="dslw-badge dslw-badge-info" style="margin-left:6px;">下层</span>'}</div>
+      <div class="dslw-issue-desc">${esc(iss.desc)}</div>
+      ${fromOwn ? `<div class="dslw-issue-actions">
+        <button class="dslw-issue-btn primary" data-action="accept">采纳建议</button>
+        <button class="dslw-issue-btn" data-action="ignore">忽略</button>
+        <button class="dslw-issue-btn" data-action="discuss">讨论</button>
+      </div>` : ''}
+    </div>`).join('');
+}
+
+/** 决策手风琴正文：own 在前、后代在后（后代标「下层」） */
+function decisionBodyHtml(ownCount: number, union: IRNodeDecision[]): string {
+  if (!union.length) return '<div class="dslw-empty">此节点与下层暂无设计决策</div>';
+  const rows = union
+    .map((d, i) => {
+      const meta = [d.status, d.author, d.updated_at].filter(Boolean).join(' · ');
+      const where = i < ownCount ? '' : `<span class="dslw-badge dslw-badge-info" style="margin-left:6px;">下层</span>`;
+      const versions = d.versions?.length
+        ? `<div class="dslw-note-tip-sub">曾迭代 ${d.versions.length} 版${d.versions[d.versions.length - 1]?.author ? ` · 最近由 ${esc(d.versions[d.versions.length - 1].author!)}` : ''}</div>`
+        : '';
+      return `<div class="dslw-param"><div class="dslw-param-head"><span class="dslw-param-label">${esc(d.summary)}${where}</span></div>${meta ? `<div class="dslw-param-desc">${esc(meta)}</div>` : ''}${d.rationale ? `<div class="dslw-param-desc">${esc(d.rationale)}</div>` : ''}${versions}</div>`;
+    })
+    .join('');
+  return `<div class="dslw-goalsblock">${rows}</div>`;
+}
+
+/** 项目级结构化目标（overlay ④ → base meta.goals）——feature 级，不随节点绑定 */
+function goalsHtml(goals?: IRGoal[]): string {
+  if (!goals || goals.length === 0) return '';
+  const rows = goals
+    .map((g) =>
+      `<div class="dslw-param"><div class="dslw-param-head"><span class="dslw-param-label">${esc(g.status ?? 'active')} · ${esc(g.title)}</span></div>${g.description ? `<div class="dslw-param-desc">${esc(g.description)}</div>` : ''}</div>`)
+    .join('');
+  return `<div class="dslw-goalsblock"><div class="dslw-panel-section-label"><i data-lucide="target"></i>项目目标（feature 级 · 不随节点绑定）</div>${rows}</div>`;
+}
+
 function renderPanel() {
   // 阶段 B · P2 引用图谱：数据名模式下右侧面板切换为「定义 + 引用位置」清单
   const refPanelD = refData();
@@ -1633,6 +1556,24 @@ function renderPanel() {
     return;
   }
   const p: IRPanel = n.panel || emptyPanel(n);
+  // 设计意图展示（overlay 缺口收尾）：项目目标(feature 级) + 该节点关联边的设计意图(边级)
+  const goalsBlock = goalsHtml(state.project.goals);
+  const intentsHtml = incidentIntentsHtml(n.id);
+  // 决策向上并集：本节点自有 + 后代（稳定叶子锚定，可读层投影）
+  const unionDecisions = collectDecisions(n);
+  const ownDecCount = n.decisions?.length ?? 0;
+  // 待改进项向上并集：本节点 panel.issues + 后代（软件顶层=整体，功能层=该功能）
+  const unionIssues = collectIssues(n);
+  const ownIssueCount = p.issues?.length ?? 0;
+  const decisionAcc = unionDecisions.length
+    ? `<div class="dslw-accordion-item is-open">
+  <button class="dslw-accordion-heading" data-acc="__decision">
+    <span class="dslw-accordion-title">${ownDecCount === unionDecisions.length ? `决策（${ownDecCount}）` : `决策（本节点 ${ownDecCount} · 含下层 ${unionDecisions.length}）`}</span>
+    <i data-lucide="chevron-down" class="dslw-accordion-chevron"></i>
+  </button>
+  <div class="dslw-accordion-body">${decisionBodyHtml(ownDecCount, unionDecisions)}</div>
+</div>`
+    : '';
   // V2 · 数据流埋点：本节点的产出/来源（免连线，想深究才看明细）
   const proP = producerOf(n);
   const proCons = effectiveConsumersOf(n.id);
@@ -1661,14 +1602,15 @@ function renderPanel() {
   const tabOrder: PanelTab[] = ['issues', 'params', 'code', 'approve', 'io'];
   const has = (t: PanelTab) =>
     t === 'approve' ? true
-    : t === 'issues' ? (p.issues?.length ?? 0) > 0
+    : t === 'issues' ? unionIssues.length > 0 // 待改进项：含下层并集
     : t === 'params' ? (p.params?.length ?? 0) > 0
     : t === 'code' ? !!(p.code && p.code.length)
       : !!p.io;
 
   // 折叠式手风琴：默认第一个有内容的展开
   const sectionsHtml = tabOrder.filter(has).map((t, idx) => {
-    const label = t === 'params' ? '参数配置' : t === 'issues' ? `问题清单 (${p.issues?.length ?? 0})` : t === 'code' ? '关联代码' : t === 'approve' ? '代码审批' : '输入输出';
+    const label = t === 'params' ? '参数配置' : t === 'issues' ? `待改进 (${ownIssueCount === unionIssues.length ? ownIssueCount : `${ownIssueCount} · 含下层 ${unionIssues.length}`})` : t === 'code' ? '关联代码' : t === 'approve' ? '代码审批' : '输入输出';
+    const body = t === 'issues' ? unionIssueList(unionIssues) : paneHtml(t, p);
     const open = idx === 0; // 默认首项展开
     return `
 <div class="dslw-accordion-item ${open ? 'is-open' : ''}">
@@ -1676,7 +1618,7 @@ function renderPanel() {
     <span class="dslw-accordion-title">${label}</span>
     <i data-lucide="chevron-down" class="dslw-accordion-chevron"></i>
   </button>
-  <div class="dslw-accordion-body">${paneHtml(t, p)}</div>
+  <div class="dslw-accordion-body">${body}</div>
 </div>`;
   }).join('');
 
@@ -1693,6 +1635,16 @@ function renderPanel() {
   <div class="dslw-accordion-body">${a.b}</div>
 </div>`).join('');
 
+  // 边级设计意图手风琴：仅当本节点有关联的带意图的边时展示（绑定层级=该节点一跳边）
+  const intentAcc = intentsHtml
+    ? `<div class="dslw-accordion-item is-open">
+  <button class="dslw-accordion-heading" data-acc="__intent">
+    <span class="dslw-accordion-title">设计意图 · 依赖关系（边）</span>
+    <i data-lucide="chevron-down" class="dslw-accordion-chevron"></i>
+  </button>
+  <div class="dslw-accordion-body">${intentsHtml}</div>
+</div>` : '';
+
   panel.innerHTML = `
     <div class="dslw-panel-header">
       <button class="dslw-panel-close" id="panel-close" title="关闭面板"><i data-lucide="x"></i></button>
@@ -1702,7 +1654,8 @@ function renderPanel() {
       <div class="dslw-panel-header-sub">${explainSummary(p)}</div>
       <div class="dslw-panel-header-sub">${n.children ? `内含子图 <b>${n.children.nodes.length}</b> 个节点 · 双击节点或点沙盘展开按钮下钻` : ''}</div>
     </div>
-    <div class="dslw-panel-body accordion">${auxHtml}${sectionsHtml}</div>
+    ${goalsBlock}
+    <div class="dslw-panel-body accordion">${decisionAcc}${intentAcc}${auxHtml}${sectionsHtml}</div>
   `;
   icons();
 
@@ -1933,12 +1886,12 @@ function renderValidationBanner() {
   }
   icons();
 }
-// 布局模板依赖"真实渲染尺寸"（尤其行/环间距）。首遍 ensureLayout 时 state.heights 尚未测量，
-// cardH 会回退到 DSL 声明的 n.h——那常常虚高几千 px，把行距/环距撑出大片空洞。
+// 网格排版依赖"真实渲染尺寸"。首遍 ensureLayout 时 state.heights 尚未测量，
+// cardH 会回退到 DSL 声明的 n.h——那常常虚高几千 px，把行距/行高撑出大片空洞。
 // 因此在 renderNodes 测量出真实高度后，用实测值重排一次，得到紧凑规整的最终坐标。
 function relayoutByTemplate() {
   const view = currentView();
-  runLayout(view, state.layoutTemplate);
+  gridLayout(view);
   for (const n of view.nodes) {
     state.pos.set(n.id, { x: n.x, y: n.y });
     const el = nodesLayer.querySelector<HTMLElement>(`.dslw-node[data-id="${n.id}"]`);
@@ -2339,15 +2292,49 @@ function applySourceReset(sourceNodeId: string) {
 }
 
 /* ================= 事件绑定 ================= */
+// —— 演示模式：把编辑 IR 树交给数据处理层，以 Archify 为内置能力一次产出 5 类 showcase
+//   图各一张（architecture/workflow/sequence/dataflow/lifecycle），iframe 逐类展示。
+//   派生只读，不写回编辑真源；官方 CLI validate/deliver，不设内置渲染兜底。 ——
+type ArchifyDiagramType = 'architecture' | 'workflow' | 'sequence' | 'dataflow' | 'lifecycle';
+/** 当前展示的图类型 */
+let archifyType: ArchifyDiagramType = 'architecture';
+/** 最近一次后端返回的 5 类交付清单（切换类型直接切 iframe，不重 POST） */
+let archifyManifest: ArchifyDemoResult['manifest'] | null = null;
+function openArchifyDemo() {
+  archifyManifest = null;
+  const box = $('#archify')!;
+  box.hidden = false;
+  $('#archify-stage')!.innerHTML = '<div class="dslw-archify-empty">正在生成 Archify 5 类官方视图…</div>';
+  const b = $('#archify-badge');
+  if (b) b.textContent = 'Archify showcase · 5 类图';
+  presentArchify(currentView(), { feature: currentFeature }).catch((e: unknown) => {
+    $('#archify-stage')!.innerHTML = '<div class="dslw-archify-empty">生成失败：' + esc((e as Error)?.message || e) + '</div>';
+  });
+}
+/** 调后端数据处理层：一次交付 5 类 showcase 图，按当前类型在 iframe 展示官方 HTML */
+function presentArchify(ir: ArchifyTreeInput, opts?: { feature?: string | null }): Promise<void> {
+  const stage = $('#archify-stage')!;
+  return renderArchifyDemo(ir, opts)
+    .then((r: ArchifyDemoResult) => {
+      archifyManifest = r.manifest;
+      stage.scrollTop = 0;
+      renderArchifyCurrent(stage);
+    });
+}
+/** 按当前类型把已交付 HTML 渲染进 stage（切换类型复用，不重 POST） */
+function renderArchifyCurrent(stage: HTMLElement) {
+  const item = (archifyManifest || []).find((m) => m.type === archifyType);
+  if (item?.delivered && item.htmlPath) {
+    const base = API_BASE.replace(/\/+$/, '');
+    const file = item.htmlPath.replace(/\\/g, '/').split('/').pop() || '';
+    stage.innerHTML = `<iframe class="dslw-archify-frame" src="${base}/${encodeURIComponent(file)}" title="Archify ${archifyType}"></iframe>`;
+  } else {
+    stage.innerHTML = '<div class="dslw-archify-empty">该类型未交付官方视图：' + esc(item?.note || '未知原因') + '</div>';
+  }
+}
 function bindStatic() {
   $('#zoom-in')!.addEventListener('click', () => { state.zoom = clampZoom(state.zoom * 1.15); applyTransform(); });
   $('#zoom-out')!.addEventListener('click', () => { state.zoom = clampZoom(state.zoom / 1.15); applyTransform(); });
-
-  $('#view-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
-    b.addEventListener('click', () => applyViewMode(b.dataset.view as 'global' | 'detail')));
-
-  $('#layout-toggle')!.querySelectorAll<HTMLElement>('.dslw-seg-btn').forEach((b) =>
-    b.addEventListener('click', () => applyLayoutTemplate(b.dataset.layout as 'radial' | 'flow' | 'grid')));
 
   $('#ai-regenerate')!.addEventListener('click', async () => {
     await aiRegenerate();
@@ -2356,6 +2343,18 @@ function bindStatic() {
     if (!state.safeMode) { toast('安全模式已关闭：已直接回写代码', 'check'); return; }
     captureVersion('finalize', ['来源接线已并入定稿版本']);
     toast('已生成定稿变更清单，等待你逐层确认', 'shield-check');
+  });
+
+  $('#archify-demo')!.addEventListener('click', openArchifyDemo);
+  $('#archify-close')!.addEventListener('click', () => { $('#archify')!.hidden = true; });
+  // 图类型切换：5 类 showcase 已一次生成，只切 iframe，不重 POST
+  $('#archify-type')!.addEventListener('change', (e) => {
+    const t = (e.currentTarget as HTMLSelectElement).value as ArchifyDiagramType;
+    if (!(['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle'] as string[]).includes(t)) return;
+    archifyType = t;
+    const stage = $('#archify-stage')!;
+    if (archifyManifest) { renderArchifyCurrent(stage); return; }
+    void presentArchify(currentView(), { feature: currentFeature });
   });
 
   $('#safe-toggle')!.addEventListener('click', () => {
@@ -2778,7 +2777,7 @@ function refreshModeToggle() {
 (window as any).__dslwContract = {
   state,
   buildContract, applyProbeObservation, renderAll,
-  radialLayout, gridLayout, layeredLayout, computeLevels, applyLayoutTemplate,
+  gridLayout,
   seedBugDemo(): boolean {
     const c = state.contract[0];
     if (!c) return false;

@@ -7,7 +7,7 @@
    · annotations → 问题清单；semantic.files → 代码面板；shapes → 输入输出
    ============================================================ */
 import type {
-  IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus, IRNodeRuntime, RuntimeTraceStep,
+  IREdge, IRNode, IRPanel, IRProject, IRView, IRStatus, IRNodeRuntime, IRNodeDecision, RuntimeTraceStep,
 } from '../ir/types';
 
 /* —— 原始 DSL 的宽松类型（以 design-canvas DSL 为准）—— */
@@ -17,10 +17,13 @@ interface RawNode {
   style?: { bg?: string; color?: string; borderRadius?: number; border?: string };
   sub_dsl?: any;
   shapes?: { in?: object; out?: object };
+  decision?: { summary?: string; rationale?: string; status?: string; thread?: string; tags?: string[]; author?: string; updated_at?: string };
+  decision_history?: Array<{ at?: string; author?: string; decision?: { summary?: string } }>;
 }
 interface RawEdge {
   id?: string; from: string; to: string; label?: string;
   style?: { stroke?: string; strokeDasharray?: string };
+  intent?: { reason?: string; boundary?: string };
 }
 interface RawGeo { layout?: string; width?: number; height?: number; nodes: RawNode[]; edges: RawEdge[] }
 interface RawDsl {
@@ -29,6 +32,7 @@ interface RawDsl {
   semantic?: { files?: Array<{ id: string; path: string; responsibility: string; expected_apis?: Array<{ signature: string }>; expected_deps?: string[] }> };
   annotations?: Array<{ id?: string; target_id?: string; text?: string; author?: string }>;
   animations_v2?: { flows?: any[] };
+  meta?: { goals?: Array<{ id?: string; title: string; description?: string; status?: string }>; [k: string]: unknown };
 }
 
 /* —— 工具 —— */
@@ -46,6 +50,7 @@ function build(rootRaw: RawNode[], edgesRaw: RawEdge[], parentId: string | null)
     id: e.id || `e_${i}`, from: e.from, to: e.to, label: e.label || '',
     kind: (e.label || '').toLowerCase().includes('contains') ? 'contains' as const : 'flow' as const,
     stroke: e.style?.stroke, dash: e.style?.strokeDasharray,
+    intent: e.intent, // 边级设计意图（overlay ③）：A 为何依赖 B / 边界归属
   }));
   const isContains = (e: IREdge) => e.kind === 'contains';
 
@@ -93,6 +98,8 @@ function toIRNode(
     ? buildViewFromIds(directKids, nodeById, sources, n.id, children)
     : undefined;
 
+  // 本节点自有决策（单点所有，不向上复制；上层投影时递归收集）
+  const decisions = nodeDecisions(n);
   // 面板
   const panel = makePanel(n, sources);
 
@@ -124,7 +131,23 @@ function toIRNode(
     file: filePath,
     children: n.sub_dsl ? buildSubDsl(n.sub_dsl) : kidsView,
     panel,
+    ...(decisions.length ? { decisions } : {}),
   };
+}
+
+/** 本节点自有决策：DSL node.decision（当前版）+ decision_history（版本史）→ 一条 IRNodeDecision */
+function nodeDecisions(n: RawNode): IRNodeDecision[] {
+  const d = n.decision;
+  if (!d || !d.summary) return [];
+  return [{
+    summary: d.summary,
+    rationale: d.rationale,
+    status: d.status,
+    thread: d.thread,
+    author: d.author,
+    updated_at: d.updated_at,
+    versions: (n.decision_history ?? []).map((h) => ({ at: h.at ?? '', author: h.author, summary: h.decision?.summary ?? '' })),
+  }];
 }
 
 // 直接子集组成的子图（contains 展开）
@@ -138,7 +161,7 @@ function buildViewFromIds(
   const ids = new Set(kids.map((k) => k.id));
   const edges = sources.ds.geometry.edges
     .filter((e) => !(e.label || '').toLowerCase().includes('contains') && ids.has((e as any).from) && ids.has((e as any).to))
-    .map((e, i) => ({ id: (e as any).id || `ce_${i}`, from: e.from, to: e.to, label: e.label || '', kind: 'flow' as const, stroke: e.style?.stroke, dash: e.style?.strokeDasharray }));
+    .map((e, i) => ({ id: (e as any).id || `ce_${i}`, from: e.from, to: e.to, label: e.label || '', kind: 'flow' as const, stroke: e.style?.stroke, dash: e.style?.strokeDasharray, intent: e.intent }));
   const irNodes = kids.map((k) => toIRNode(k, children, nodeById, sources));
   const w = (sources.ds.geometry.width || 1200);
   const h = Math.max((sources.ds.geometry.height || 800), Math.max(...kids.map((k) => (k.y || 0) + (k.height || 40))) + 60);
@@ -209,7 +232,10 @@ export function normalizeProject(raw: RawDsl): IRProject {
   }
   // 附上真实运行事件（animations_v2.flows → 节点 runtime：真实数据名 + 可重放轨迹）
   enrichRuntime(raw, root);
-  return { id: raw.id || 'proj', title: raw.title || '未命名项目', status: raw.status || 'draft', root, datasource: 'design-canvas DSL' };
+  return {
+    id: raw.id || 'proj', title: raw.title || '未命名项目', status: raw.status || 'draft', root, datasource: 'design-canvas DSL',
+    goals: raw.meta?.goals, // 结构化目标（feature 级，overlay 缺口④ → base meta.goals）
+  };
 }
 function topSpan(nodes: IRNode[]): number {
   let max = 0;

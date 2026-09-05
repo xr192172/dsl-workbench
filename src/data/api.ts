@@ -7,6 +7,7 @@
 import type { IRProject } from '../ir/types';
 import { normalizeProject } from '../adapter/normalize';
 import type { DataSource } from './sources';
+import { assertApiContract } from './contract';
 
 /** 后端 API 基址：默认设计-canvas serve:8123；可用 window.__DSLWB_API_BASE 覆盖 */
 export const API_BASE: string =
@@ -25,7 +26,9 @@ export interface FeatureMeta {
 async function api<T>(path: string): Promise<T> {
   const res = await fetch(API_BASE + path, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`design-canvas API ${res.status} ${res.statusText} ${path}`);
-  return res.json() as Promise<T>;
+  const data = await res.json() as T;
+  assertApiContract(path, data);
+  return data;
 }
 
 /** GET /api/features：后端当前可用的 feature 列表 */
@@ -58,6 +61,47 @@ export function pickBestFeature(metas: FeatureMeta[]): FeatureMeta | null {
 /** GET /api/feature-dsl?feature=：返回某 feature 完整 DSL（原始设计 DSL，喂 normalize） */
 export async function getFeatureDsl(feature: string): Promise<unknown> {
   return api('/api/feature-dsl?feature=' + encodeURIComponent(feature));
+}
+
+/* ============================================================
+   演示模式：POST /api/archify-demo（把编辑 IR 树交给数据处理层 → feature 级聚合 → 官方 HTML）
+   只读派生：后端入口先经 adaptIRTree 把编辑 IR（IRView/IRNode 渲染形状）显式适配成
+   ArchifyTreeNode 数据层契约形状（剥离渲染字段、只搬运投影原料），再 aggregateToProjView
+   聚合，不写回编辑真源。
+   ============================================================ */
+export interface ArchifyTreeInput {
+  id: string;
+  label: string;
+  role?: string;
+  type?: string;
+  sublabel?: string;
+  tag?: string;
+  file?: string;
+  children?: { nodes?: ArchifyTreeInput[]; edges?: Array<{ id?: string; from: string; to: string; label?: string; kind?: string }> };
+}
+export interface ArchifyDemoItem {
+  type: 'architecture' | 'workflow' | 'sequence' | 'dataflow' | 'lifecycle';
+  delivered: boolean;
+  htmlPath?: string;
+  note?: string;
+}
+export interface ArchifyDemoResult {
+  delivered: boolean;
+  /** 5 种图类型各一张的交付清单 */
+  manifest: ArchifyDemoItem[];
+}
+/** POST /api/archify-demo：把编辑 IR 树交给数据处理层，以 Archify 为内置能力一次产出
+ *  5 类 showcase 图各一张（architecture/workflow/sequence/dataflow/lifecycle），后端在装配
+ *  ARCHIFY_ROOT 时逐类型 validate+deliver HTML；feature 供后端回查项目 DSL 的文件 API 签名，
+ *  推导免连线设计下隐藏的上下游依赖。型一律首稿=showcase，不排自造几何。 */
+export async function renderArchifyDemo(
+  ir: ArchifyTreeInput,
+  opts?: { feature?: string | null },
+): Promise<ArchifyDemoResult> {
+  return apiPost<ArchifyDemoResult>('/api/archify-demo', {
+    ir,
+    ...(opts?.feature ? { feature: opts.feature } : {}),
+  });
 }
 
 /* ============================================================
@@ -501,7 +545,9 @@ async function apiPost<T>(path: string, body: unknown): Promise<T> {
     try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* 忽略 */ }
     throw new Error(msg || `design-canvas API ${res.status} ${res.statusText} ${path}`);
   }
-  return res.json() as Promise<T>;
+  const data = await res.json() as T;
+  assertApiContract(path, data);
+  return data;
 }
 
 /** 巨石体检的单文件报告（/api/monolith reports[] 项） */
