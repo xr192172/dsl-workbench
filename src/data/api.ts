@@ -93,13 +93,18 @@ export interface FunctionOutlineData {
   source_root?: string;
   db_file: string;
   generated_at: number;
-  truncated?: boolean;
   functions: FunctionOutlineFn[];
 }
-/** GET /api/function-outline?feature=&project_dir=：函数级大纲（目录→文件→函数） */
-export async function getFunctionOutline(feature: string, projectDir?: string | null): Promise<FunctionOutlineData> {
+/** 目录清单（懒加载首屏：轻量，不含函数体） */
+export interface FunctionDirList {
+  feature?: string;
+  dirs: Array<{ dir: string; files: number; fns: number }>;
+}
+/** GET /api/function-outline?feature=&project_dir=：目录清单（无 dir）或某目录函数（有 dir） */
+export async function getFunctionOutline(feature: string, projectDir?: string | null, dir?: string): Promise<FunctionOutlineData | FunctionDirList> {
   const q = new URLSearchParams({ feature });
   if (projectDir) q.set('project_dir', projectDir);
+  if (dir) q.set('dir', dir);
   return api('/api/function-outline?' + q.toString());
 }
 
