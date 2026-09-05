@@ -21,14 +21,22 @@ function fnRow(f: FunctionOutlineFn): string {
   const cbs = f.called_by.length ? f.called_by.map((c) => `<li>${esc(refLabel(c))}</li>`).join('') : '<li class="dc"><span>无</span></li>';
   const recursiveHtml = f.recursive ? '<span class="dc-recur" title="自递归调用">回环</span>' : '';
   const fileShort = f.file.split('/').pop() || f.file;
+  const crumb = f.feature_name
+    ? `<span class="dc-crumb">⚙ <span class="dc-crumb-feat">${esc(f.feature_name)}</span><span class="dc-crumb-sep">/</span><span class="dc-crumb-file">${esc(fileShort)}</span></span>`
+    : '';
+  const resp = f.file_responsibility
+    ? `<div class="dc-responsibility" title="该文件职责（DSL）">${esc(f.file_responsibility)}</div>`
+    : '';
   return `<details class="dc-fn" data-fnname="${esc(f.name)}" data-file="${esc(f.file)}" data-line="${f.start_line}">
     <summary>
+      ${crumb}
       <span class="dc-fnname">${esc(f.name)}</span>
-      <span class="dc-fnln">${esc(fileShort)}:${f.start_line}</span>
+      <span class="dc-fnln">L${f.start_line}</span>
       ${recursiveHtml}
       <span class="dc-fnstat">${f.calls.length}调 · ${f.called_by.length}被调</span>
     </summary>
     <div class="dc-fndetail">
+      ${resp}
       <div class="dc-sig">${f.signature ? esc(f.signature) : esc(f.qualified_name || f.name)}</div>
       <div class="dc-file" data-role="gotofile">${esc(f.file)} · L${f.start_line}-${f.end_line}</div>
       ${f.recursive ? '<div class="dc-recnote">⚠ 此函数调用了它自己（自递归 / 回环）。</div>' : ''}
@@ -48,9 +56,8 @@ function dirNode(d: { dir: string; files: number; fns: number }): string {
   </details>`;
 }
 
-/** 由某目录的函数数据，构建 文件→函数 层 HTML */
-function buildDirHtml(fns: FunctionOutlineFn[]): string {
-  if (!fns.length) return '<div class="dc-empty">该目录暂无函数。</div>';
+/** 目录层内：文件 → 函数 块（功能层之下复用） */
+function buildFilesBlock(fns: FunctionOutlineFn[]): string {
   const byFile = new Map<string, FunctionOutlineFn[]>();
   for (const f of fns) {
     const base = f.file.split('/').pop() || f.file;
@@ -62,6 +69,27 @@ function buildDirHtml(fns: FunctionOutlineFn[]): string {
     return `<details class="dc-filegroup" data-file="${esc(name)}">
       <summary><span class="dc-filesym">📄</span><span class="dc-fname">${esc(name)}</span><span class="dc-count">${ffns.length} 函数</span></summary>
       <div class="dc-fnlist">${ffns.map(fnRow).join('')}</div>
+    </details>`;
+  }).join('');
+}
+
+/** 由某目录的函数数据构建「功能 → 文件 → 函数」层：
+ *  - 有 DSL feature 投影 → 目录 → 功能 → 文件 → 函数（功能为可折叠层）
+ *  - 无投影 → 回退如今的 目录 → 文件 → 函数 */
+function buildDirHtml(fns: FunctionOutlineFn[]): string {
+  if (!fns.length) return '<div class="dc-empty">该目录暂无函数。</div>';
+  if (!fns.some((f) => f.feature_name)) return buildFilesBlock(fns);
+  const byFeat = new Map<string, FunctionOutlineFn[]>();
+  for (const f of fns) {
+    const key = f.feature_name || '（未归类）';
+    if (!byFeat.has(key)) byFeat.set(key, []);
+    byFeat.get(key)!.push(f);
+  }
+  return [...byFeat.keys()].sort().map((feat) => {
+    const ffns = byFeat.get(feat)!;
+    return `<details class="dc-featgroup" data-feature="${esc(feat)}">
+      <summary><span class="dc-featsym">⚙</span><span class="dc-featname">${esc(feat)}</span><span class="dc-count">${ffns.length} 函数</span></summary>
+      <div class="dc-filelist">${buildFilesBlock(ffns)}</div>
     </details>`;
   }).join('');
 }

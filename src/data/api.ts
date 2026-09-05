@@ -87,6 +87,11 @@ export interface FunctionOutlineFn {
   calls: FuncCallRef[];
   called_by: FuncCallRef[];
   recursive: boolean;
+  /** 所属功能（DSL feature_tree 只读投影）：id + 名 */
+  feature_id?: string;
+  feature_name?: string;
+  /** 文件职责聚合（SemanticFile.responsibility，展开函数卡用） */
+  file_responsibility?: string;
 }
 export interface FunctionOutlineData {
   feature?: string;

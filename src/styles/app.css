@@ -1770,6 +1770,17 @@ button { font-family: inherit; }
 .dc-col li.dc span { color: #4b5f85; }
 .dc-loading, .dc-empty { padding: 40px 20px; text-align: center; color: #7c8bb0; font-size: 13px; }
 
+/* 函数级·功能层（目录→功能→文件→函数）+ 面包屑 */
+.dc-featgroup > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; color: #cddbf5; font-size: 13px; background: rgba(255,255,255,.015); }
+.dc-featgroup > summary:hover { background: rgba(255,255,255,.05); }
+.dc-featsym { font-size: 13px; }
+.dc-featname { font-weight: 700; color: #e6eeff; }
+.dc-crumb { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: #5d74a3; background: rgba(255,255,255,.04); border-radius: 10px; padding: 1px 8px; white-space: nowrap; max-width: 220px; overflow: hidden; }
+.dc-crumb-feat { color: #93c5fd; overflow: hidden; text-overflow: ellipsis; }
+.dc-crumb-sep { color: #4b5f85; }
+.dc-crumb-file { color: #6a7fa8; overflow: hidden; text-overflow: ellipsis; }
+.dc-responsibility { font-size: 11.5px; color: #9fd8b3; background: rgba(74,222,128,.06); border-left: 2px solid rgba(74,222,128,.5); padding: 5px 9px; border-radius: 6px; margin-bottom: 8px; line-height: 1.5; white-space: pre-wrap; }
+
 #note-draft { pointer-events: none; }
 
 /* 左上角迷你悬浮工具栏（仅批注层开启时显示：hidden 需显式压过 display:flex） */
