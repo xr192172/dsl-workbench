@@ -78,10 +78,41 @@ function build(rootRaw: RawNode[], edgesRaw: RawEdge[], parentId: string | null)
     : rootRaw.filter((n) => !parentOf.has(n.id));
   const mineIds = new Set(mine.map((n) => n.id));
 
-  // 本视图要画的边：两端都在 mine 内 且 非 contains（contains 是树的，不画线）
-  const drawEdges: IREdge[] = edges
-    .filter((e) => !isContains(e) && mineIds.has(e.from) && mineIds.has(e.to))
-    .map((e) => ({ ...e, active: e.stroke ? true : undefined }));
+  // 端点若不在可见层 → 投影到可视层最近节点。跨容器 / 中间容器上的语义边（如
+  // dir_internal_hub<->dir_internal_memory 的双向 imports 回环）端点常是折叠进树的
+  // 子容器；优先沿 contains 树「向上」找最近可视祖先（保住容器关系），无则向下找
+  // 最近可视后代。否则这些回环边因端点不可见被过滤，视觉隐没。
+  const parentTo = new Map<string, string>();
+  for (const [p, kids] of children) for (const k of kids) parentTo.set(k.id, p);
+  const projectToVisible = (id: string): string | null => {
+    if (mineIds.has(id)) return id;
+    // 向上：第一个可视祖先（容器关系优先）
+    let cur = id;
+    let guard = 0;
+    while (cur && parentTo.has(cur) && guard++ < 64) {
+      cur = parentTo.get(cur)!;
+      if (mineIds.has(cur)) return cur;
+    }
+    // 向下：第一个可视后代（代表子节点）
+    const stack = children.get(id) ?? [];
+    while (stack.length) {
+      const c = stack.shift()!;
+      if (mineIds.has(c.id)) return c.id;
+      stack.push(...(children.get(c.id) ?? []));
+    }
+    return null;
+  };
+
+  // 本视图要画的边：非 contains 且两端都能在可视层解析。跨容器边投影到代表子节点，
+  // 保留回环（双向/成对）——只要投影后两端仍不同，就作为实边画出来（dir_* 互引可见）。
+  const drawEdges: IREdge[] = [];
+  for (const e of edges) {
+    if (isContains(e)) continue;
+    const f = projectToVisible(e.from);
+    const t = projectToVisible(e.to);
+    if (f === null || t === null || f === t) continue; // 任一端不可见或退化成自环 → 不画
+    drawEdges.push({ ...e, from: f, to: t, active: e.stroke ? true : undefined });
+  }
 
   return { mine, children, nodeById, drawEdges };
 }
