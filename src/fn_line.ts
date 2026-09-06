@@ -6,7 +6,7 @@
  *
  * 数据源：GET /api/feature-line（派生链）+ POST /api/function-run（点位单步真实执行，复用 traceExecChain）。
  */
-import { getFeatureLine, functionRun, type FeatureLine, type FeatureLineNode, type FeatureLineOverviewItem } from './data/api';
+import { getFeatureLine, functionRun, getFunctionExample, type FeatureLine, type FeatureLineNode, type FeatureLineOverviewItem } from './data/api';
 
 const esc = (s: unknown): string => String(s === undefined || s === null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -96,6 +96,21 @@ export async function openFnLine(container: HTMLElement, opts: { feature?: strin
       const line = r.line;
       if (!line) { lineEl.innerHTML = '<div class="fl-empty">无该功能线。</div>'; return; }
       lineEl.innerHTML = renderChain(line);
+      // 给每个点位预填"基础示例入参"（按签名生成，免手工拼 JSON）
+      void (async () => {
+        const ins = [...lineEl.querySelectorAll<HTMLElement>('.fl-pt')];
+        await Promise.all(ins.map(async (pt) => {
+          const inp = pt.querySelector<HTMLInputElement>('.fl-in');
+          const nodeId = pt.dataset.pt;
+          if (!inp || !nodeId || inp.value.trim() !== '') return;
+          try {
+            const ex = await getFunctionExample(feature, nodeId, opts.projectDir);
+            const hasParams = Object.keys(ex.example).length > 0;
+            inp.placeholder = hasParams ? '示例已填，可改' : `无参可填 · ${ex.preview.slice(0, 40)}`;
+            if (hasParams) inp.value = ex.preview.length < 400 ? ex.preview : JSON.stringify(ex.example);
+          } catch { /* 示例不可用则留空 */ }
+        }));
+      })();
       lineEl.querySelectorAll<HTMLElement>('.fl-runbtn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const pt = btn.closest<HTMLElement>('.fl-pt');

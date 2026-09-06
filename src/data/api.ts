@@ -164,6 +164,14 @@ export async function functionRun(feature: string, nodeId: string, input?: unkno
   }
   return res.json();
 }
+/** GET /api/function-example：按函数签名生成示例入参（不执行），免得点位手工拼 JSON */
+export async function getFunctionExample(feature: string, nodeId: string, projectDir?: string | null): Promise<{
+  preview: string; example: Record<string, unknown>; params: Array<{ name: string; type?: string }>;
+}> {
+  const q = new URLSearchParams({ feature, node_id: nodeId });
+  if (projectDir) q.set('project_dir', projectDir);
+  return api('/api/function-example?' + q.toString());
+}
 
 /* ============================================================
    演示模式：POST /api/archify-demo（把编辑 IR 树交给数据处理层 → feature 级聚合 → 官方 HTML）
