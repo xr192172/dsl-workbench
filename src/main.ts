@@ -2349,40 +2349,36 @@ function bindStatic() {
 
   $('#archify-demo')!.addEventListener('click', openArchifyDemo);
   $('#archify-close')!.addEventListener('click', () => { $('#archify')!.hidden = true; });
-  // 函数级大纲悬浮抽屉：点击打开（首次拉取）→ 隐藏
+  // 函数级大纲悬浮抽屉：页签「大纲 / 功能线」，点击打开（首次拉取）→ 隐藏
   const fnBox = $('#fn-outline')!;
   const fnBody = $('#fn-outline-body')!;
-  $('#fn-outline-btn')!.addEventListener('click', () => {
-    const opening = fnBox.hidden;
-    if (!opening) { fnBox.hidden = true; return; }
-    fnBox.hidden = false;
-    // 首次打开真正拉数据；重复打开但已加载则只显示
-    if (!fnBody.dataset.loaded || fnBody.dataset.forFeature !== currentFeature) {
-      delete fnBody.dataset.loaded;
+  const fnTabs = fnBox.querySelectorAll<HTMLElement>('.dslw-fnoutline-tab');
+  let fnActive = 'outline';
+  const setFnTab = (tab: string): void => {
+    fnActive = tab;
+    fnTabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    delete fnBody.dataset.loaded;
+    fnBody.innerHTML = '';
+    if (tab === 'line') {
+      void openFnLine(fnBody, { feature: currentFeature, projectDir: currentProjectDir }).catch(() => {
+        fnBody.innerHTML = '<div class="fl-empty">功能线加载失败（未选中项目或后端不可达）。</div>';
+      });
+    } else {
+      if (!currentFeature) return;
       void openFnOutline(fnBody, { feature: currentFeature, projectDir: currentProjectDir })
         .then(() => { fnBody.dataset.loaded = '1'; fnBody.dataset.forFeature = currentFeature ?? ''; })
         .catch(() => { delete fnBody.dataset.loaded; });
     }
+  };
+  $('#fn-outline-btn')!.addEventListener('click', () => {
+    const opening = fnBox.hidden;
+    if (!opening) { fnBox.hidden = true; return; }
+    fnBox.hidden = false;
+    setFnTab(fnActive === 'line' ? 'line' : 'outline');
   });
+  fnTabs.forEach((t) => t.addEventListener('click', () => setFnTab(t.dataset.tab ?? 'outline')));
   $('#fn-outline-close')!.addEventListener('click', () => { fnBox.hidden = true; });
-  // 功能线大屏面板：每次动态建全屏浮层（投大屏）
-  $('#fn-line-btn')!.addEventListener('click', () => {
-    if (!currentFeature) { toast('未选中项目，无法生成功能线', 'circle-x'); return; }
-    const overlay = document.createElement('div');
-    overlay.className = 'dslw-fnline';
-    overlay.id = 'fn-line';
-    overlay.innerHTML = `<div class="fl-overlay">
-        <div class="fl-ovhead"><span class="fl-ovtitle">功能线 · 大屏点位</span><button class="fl-ovclose" aria-label="关闭">✕</button></div>
-        <div class="fl-ovbody"></div>
-      </div>`;
-    overlay.addEventListener('click', (ev) => { if ((ev.target as HTMLElement).classList.contains('fl-ovclose')) overlay.remove(); });
-    document.body.appendChild(overlay);
-    const bodyEl = overlay.querySelector<HTMLElement>('.fl-ovbody')!;
-    void openFnLine(bodyEl, { feature: currentFeature, projectDir: currentProjectDir }).catch(() => {
-      bodyEl.innerHTML = '<div class="fl-empty">功能线加载失败（未选中项目或后端不可达）。</div>';
-    });
-  });
-  // 项目切换时，函数抽屉缓存失效（下次打开重拉）
+  // 项目切换时，函数抽屉/功能线缓存失效（下次打开重拉）
   const invalidateFn = () => { delete fnBody.dataset.loaded; };
   window.addEventListener('dslw-feature-changed', invalidateFn);
   // 图类型切换：5 类 showcase 已一次生成，只切 iframe，不重 POST

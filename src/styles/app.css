@@ -1730,6 +1730,10 @@ button { font-family: inherit; }
   background: #0E1D3F; border-bottom: 1px solid #1a2a4a;
 }
 .dslw-fnoutline-title { font-weight: 600; font-size: 14px; color: #e8f1ff; flex: 1; }
+.dslw-fnoutline-tabs { display: flex; gap: 4px; align-items: center; }
+.dslw-fnoutline-tab { background: transparent; border: 1px solid transparent; color: #94A3B8; font-size: 12px; padding: 4px 12px; border-radius: 8px; cursor: pointer; }
+.dslw-fnoutline-tab:hover { background: rgba(255,255,255,.06); color: #e8f1ff; }
+.dslw-fnoutline-tab.active { background: rgba(47,91,255,.18); border-color: rgba(47,91,255,.4); color: #dfe9ff; }
 .dslw-fnoutline-close {
   background: transparent; border: 0; color: #94A3B8; font-size: 17px; cursor: pointer; padding: 4px 8px; border-radius: 8px;
 }

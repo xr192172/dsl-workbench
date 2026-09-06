@@ -1,7 +1,7 @@
 /**
  * fn_line —— 功能线「大屏点位」视图（只读，自研薄渲染）。
  *
- * 愿景：每个功能搭一条主链；点击某一点位 → 真实执行该函数 → 单步看到 入餐(input)/出餐(output)；
+ * 愿景：每个功能搭一条主链；点击某一点位 → 真实执行该函数 → 单步看到 入参(input)/出参(output)；
  * 整条线作为可投大屏的监视面板（全屏，点位逐个跑、逐个显示这一步做了什么）。
  *
  * 数据源：GET /api/feature-line（派生链）+ POST /api/function-run（点位单步真实执行，复用 traceExecChain）。
@@ -20,7 +20,7 @@ async function runPoint(feature: string, node: FeatureLineNode, projectDir: stri
   try {
     let parsed: unknown;
     if (input !== undefined && input.trim() !== '') {
-      try { parsed = JSON.parse(input); } catch { parsed = input; } // 入餐：JSON 或纯文本
+      try { parsed = JSON.parse(input); } catch { parsed = input; } // 入参：JSON 或纯文本
     }
     const r = await functionRun(feature, node.id, parsed, projectDir);
     const st = r.steps[0];
@@ -29,8 +29,8 @@ async function runPoint(feature: string, node: FeatureLineNode, projectDir: stri
       st.status === 'ok' ? `<span class="fl-tag fl-ok">真实执行</span>`
       : st.status === 'unsupported' ? `<span class="fl-tag fl-nosup">无法执行</span>`
       : `<span class="fl-tag fl-err">出错</span>`;
-    const io = `<div class="fl-io"><span class="fl-iolab">入餐</span><pre class="fl-val">${esc(pretty(st.in_value))}</pre></div>` +
-      `<div class="fl-io"><span class="fl-iolab">出餐</span><pre class="fl-val">${esc(pretty(st.out_value))}</pre></div>`;
+    const io = `<div class="fl-io"><span class="fl-iolab">入参</span><pre class="fl-val">${esc(pretty(st.in_value))}</pre></div>` +
+      `<div class="fl-io"><span class="fl-iolab">出参</span><pre class="fl-val">${esc(pretty(st.out_value))}</pre></div>`;
     const note = st.note ? `<div class="fl-note">${esc(st.note)}</div>` : '';
     return `<div class="fl-run">${kind}${io}${note}</div>`;
   } catch (e: any) {
@@ -83,7 +83,7 @@ export async function openFnLine(container: HTMLElement, opts: { feature?: strin
     const sel = `<div class="fl-bar">
       <label class="fl-bar-lab">功能</label>
       <select class="fl-feat">${overview.map((f) => `<option value="${esc(f.feature)}">${esc(f.feature)} · 入口 ${esc(f.entry)} · ${f.steps} 步</option>`).join('')}</select>
-      <span class="fl-bar-tip">点一个点位 → 真实执行该函数，看入餐/出餐；整线即大屏监测面板。</span>
+      <span class="fl-bar-tip">点一个点位 → 真实执行该函数，看入参/出参；整线即大屏监测面板。</span>
     </div>`;
     const board = `<div class="fl-line"></div>`;
     container.innerHTML = `<div class="fl">${sel}${board}</div>`;

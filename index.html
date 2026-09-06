@@ -112,7 +112,6 @@
           <div class="dslw-toolbar-divider"></div>
 
           <button class="dslw-btn dslw-btn-ghost" id="fn-outline-btn" title="函数级大纲：目录→文件→函数，每函数签名 / 调用 / 被谁调用（只读）"><i data-lucide="list-tree"></i><span class="lbl">函数</span></button>
-          <button class="dslw-btn dslw-btn-ghost" id="fn-line-btn" title="功能线：每个功能搭一条主链，点位单步真实运行入/出，可投大屏监视"><i data-lucide="route"></i><span class="lbl">功能线</span></button>
           <button class="dslw-btn dslw-btn-ghost" id="archify-demo" title="把当前视图投影成架构图 / 泳道图 / 时序图等官方视图（只读，不写回真源）"><i data-lucide="sparkles"></i><span class="lbl">图模式</span></button>
           <button class="dslw-btn dslw-btn-ghost" id="ai-regenerate"><i data-lucide="sparkles"></i><span class="lbl">AI 重新生成</span></button>
           <button class="dslw-btn dslw-btn-primary" id="sync-finalize"><i data-lucide="check"></i><span class="lbl">定稿同步</span></button>
@@ -221,6 +220,10 @@
       <div class="dslw-fnoutline-box">
         <div class="dslw-fnoutline-bar">
           <span class="dslw-fnoutline-title">函数级大纲</span>
+          <div class="dslw-fnoutline-tabs">
+            <button class="dslw-fnoutline-tab active" data-tab="outline">大纲</button>
+            <button class="dslw-fnoutline-tab" data-tab="line">功能线</button>
+          </div>
           <button class="dslw-fnoutline-close" id="fn-outline-close" aria-label="关闭">✕</button>
         </div>
         <div class="dslw-fnoutline-body" id="fn-outline-body"><!-- 动态：函数树 --></div>
