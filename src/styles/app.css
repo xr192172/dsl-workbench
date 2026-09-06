@@ -1782,6 +1782,46 @@ button { font-family: inherit; }
 .dc-responsibility { font-size: 11.5px; color: #9fd8b3; background: rgba(74,222,128,.06); border-left: 2px solid rgba(74,222,128,.5); padding: 5px 9px; border-radius: 6px; margin-bottom: 8px; line-height: 1.5; white-space: pre-wrap; }
 .dc-doc { font-size: 11.5px; color: #d4b87a; background: rgba(212,184,122,.07); border-left: 2px solid rgba(212,184,122,.5); padding: 5px 9px; border-radius: 6px; margin-bottom: 8px; line-height: 1.5; }
 
+/* 功能线 · 大屏点位 */
+.dslw-fnline { position: fixed; inset: 0; z-index: 100; background: linear-gradient(160deg,#0b1020 0%,#13182b 100%); }
+.fl-overlay { display: flex; flex-direction: column; height: 100%; }
+.fl-ovhead { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid #1c2c50; }
+.fl-ovtitle { font-size: 15px; font-weight: 700; color: #dbe7ff; flex: 1; }
+.fl-ovclose { border: none; background: rgba(255,255,255,.06); color: #cddbf5; border-radius: 8px; width: 30px; height: 30px; cursor: pointer; }
+.fl-ovclose:hover { background: rgba(255,255,255,.12); }
+.fl-ovbody { flex: 1; overflow: auto; padding: 16px 22px 32px; }
+.fl-loading, .fl-empty { padding: 48px 20px; text-align: center; color: #7c8bb0; font-size: 13px; }
+.fl-header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; margin: 6px 0 18px; }
+.fl-title { font-size: 17px; font-weight: 700; color: #e6eeff; }
+.fl-sub { font-size: 12px; color: #7c8bb0; }
+.fl-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+.fl-bar-lab { font-size: 13px; color: #93c5fd; }
+.fl-bar-tip { font-size: 11.5px; color: #5d74a3; }
+.fl-feat { background: #0d1426; color: #e6eeff; border: 1px solid #22345e; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.fl-board { display: flex; flex-direction: column; gap: 0; }
+.fl-pt { border: 1px solid #22345e; border-radius: 12px; background: rgba(255,255,255,.02); padding: 12px 14px; }
+.fl-pt-head { display: flex; align-items: center; gap: 10px; }
+.fl-pt-idx { width: 24px; height: 24px; border-radius: 50%; background: #1f3a6b; color: #bfe3ff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.fl-pt-name { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; color: #e6eeff; }
+.fl-pt-loc { font-size: 11px; color: #5d74a3; }
+.fl-pt-doc { font-size: 12px; color: #9fd8b3; margin: 8px 0 4px; line-height: 1.5; }
+.fl-pt-sig { font-size: 11px; color: #6ea8dc; }
+.fl-pt-ctl { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.fl-in { background:#0d1426; color:#e6eeff; border:1px solid #22345e; border-radius:8px; padding:6px 10px; font-size:12px; flex:1; min-width:160px; }
+.fl-runbtn { border:none; background:#2f5bff; color:#fff; border-radius:8px; padding:6px 12px; font-size:12px; cursor:pointer; }
+.fl-runbtn:hover { background:#3d6bff; }
+.fl-pt-out { flex: 1 1 100%; min-width: 100%; }
+.fl-flow { color:#2f5bff; text-align:center; font-size:16px; margin:2px 0; }
+.fl-tag { font-size:10px; border-radius:10px; padding:1px 7px; }
+.fl-ok { color:#9fd8b3; border:1px solid rgba(74,222,128,.4); }
+.fl-nosup { color:#d4b87a; border:1px solid rgba(212,184,122,.4); }
+.fl-err { color:#f2a0a0; border:1px solid rgba(240,100,100,.4); }
+.fl-run { margin-top:8px; background:rgba(0,0,0,.18); border-radius:10px; padding:10px 12px; }
+.fl-io { display:flex; align-items:flex-start; gap:8px; margin-top:6px; }
+.fl-iolab { font-size:11px; color:#7c8bb0; white-space:nowrap; padding-top:3px; }
+.fl-val { flex:1; margin:0; font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:#e6eeff; background:rgba(0,0,0,.25); border-radius:6px; padding:6px 8px; white-space:pre-wrap; word-break:break-all; }
+.fl-note { font-size:11.5px; color:#d4b87a; margin-top:6px; }
+
 #note-draft { pointer-events: none; }
 
 /* 左上角迷你悬浮工具栏（仅批注层开启时显示：hidden 需显式压过 display:flex） */

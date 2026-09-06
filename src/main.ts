@@ -15,6 +15,7 @@ import { normalizeProject } from './adapter/normalize';
 import { API_BASE, resolveLiveSource, resolveLiveSourceFor, listFeatures, getFeatureMeta, pickBestFeature, listChanges, approveChange, rejectChange, proposeChange, revealFile, traceExec, gatewayStatus, chatCompletion, checkMonolith, checkArchLayer, importProjectFromFiles, importProjectFromPath, renderArchifyDemo } from './data/api';
 import type { ArchifyDemoResult, ArchifyTreeInput } from './data/api';
 import { openFnOutline } from './fn_outline';
+import { openFnLine } from './fn_line';
 import type { TraceStep, FeatureMeta } from './data/api';
 import type { CodeChange, GatewayStatus } from './data/api';
 import type { DataSource } from './data/sources';
@@ -2364,6 +2365,23 @@ function bindStatic() {
     }
   });
   $('#fn-outline-close')!.addEventListener('click', () => { fnBox.hidden = true; });
+  // 功能线大屏面板：每次动态建全屏浮层（投大屏）
+  $('#fn-line-btn')!.addEventListener('click', () => {
+    if (!currentFeature) { toast('未选中项目，无法生成功能线', 'circle-x'); return; }
+    const overlay = document.createElement('div');
+    overlay.className = 'dslw-fnline';
+    overlay.id = 'fn-line';
+    overlay.innerHTML = `<div class="fl-overlay">
+        <div class="fl-ovhead"><span class="fl-ovtitle">功能线 · 大屏点位</span><button class="fl-ovclose" aria-label="关闭">✕</button></div>
+        <div class="fl-ovbody"></div>
+      </div>`;
+    overlay.addEventListener('click', (ev) => { if ((ev.target as HTMLElement).classList.contains('fl-ovclose')) overlay.remove(); });
+    document.body.appendChild(overlay);
+    const bodyEl = overlay.querySelector<HTMLElement>('.fl-ovbody')!;
+    void openFnLine(bodyEl, { feature: currentFeature, projectDir: currentProjectDir }).catch(() => {
+      bodyEl.innerHTML = '<div class="fl-empty">功能线加载失败（未选中项目或后端不可达）。</div>';
+    });
+  });
   // 项目切换时，函数抽屉缓存失效（下次打开重拉）
   const invalidateFn = () => { delete fnBody.dataset.loaded; };
   window.addEventListener('dslw-feature-changed', invalidateFn);

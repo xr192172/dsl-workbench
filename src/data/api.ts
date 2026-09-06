@@ -116,6 +116,56 @@ export async function getFunctionOutline(feature: string, projectDir?: string | 
 }
 
 /* ============================================================
+   功能线：GET /api/feature-line（每功能一条主链）+ POST /api/function-run（点位单步真实执行）
+   功能线纯推导（只读）；点位运行复用 traceExecChain 真实执行单个函数，返回 入/出/状态。
+   ============================================================ */
+export interface FeatureLineNode {
+  id: string;
+  name: string;
+  signature?: string;
+  file: string;
+  line: number;
+  feature_name?: string;
+  doc?: string;
+}
+export interface FeatureLine {
+  feature: string;
+  entry?: FeatureLineNode;
+  chain: FeatureLineNode[];
+  note?: string;
+}
+export interface FeatureLineOverviewItem {
+  feature: string;
+  entry: string;
+  steps: number;
+}
+/** GET /api/feature-line：target 留空 → 全功能总览；给 target → 该功能主链（line） */
+export async function getFeatureLine(feature: string, projectDir?: string | null, target?: string): Promise<{ ok: boolean; features?: FeatureLineOverviewItem[]; line?: FeatureLine }> {
+  const q = new URLSearchParams({ feature });
+  if (projectDir) q.set('project_dir', projectDir);
+  if (target) q.set('target', target);
+  return api('/api/feature-line?' + q.toString());
+}
+/** POST /api/function-run：按函数级 id（`相对路径/文件#Fn`）真实执行单个函数点位 */
+export async function functionRun(feature: string, nodeId: string, input?: unknown, projectDir?: string | null): Promise<{
+  steps: Array<{ node_id: string; func_name: string; status: 'ok' | 'unsupported' | 'error'; in_value: unknown; out_value: unknown; note?: string }>;
+  entryParams: string[];
+}> {
+  const q = projectDir ? '?project_dir=' + encodeURIComponent(projectDir) : '';
+  const res = await fetch(API_BASE + '/api/function-run' + q, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ feature, node_id: nodeId, input_value: input === '' || input === undefined ? undefined : input }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* ignore */ }
+    throw new Error(msg || `design-canvas function-run ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/* ============================================================
    演示模式：POST /api/archify-demo（把编辑 IR 树交给数据处理层 → feature 级聚合 → 官方 HTML）
    只读派生：后端入口先经 adaptIRTree 把编辑 IR（IRView/IRNode 渲染形状）显式适配成
    ArchifyTreeNode 数据层契约形状（剥离渲染字段、只搬运投影原料），再 aggregateToProjView
