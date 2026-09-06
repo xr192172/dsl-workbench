@@ -434,7 +434,7 @@ export interface CodeChangeDiff {
 
 export interface CodeChange {
   id: string;
-  kind: 'rename_file' | 'edit_code' | 'dsl_rename' | 'split_plan';
+  kind: 'rename_file' | 'edit_code' | 'dsl_rename' | 'split_plan' | 'dsl_intent';
   project_dir: string;
   label: string;
   summary: string[];
