@@ -164,6 +164,24 @@ export async function functionRun(feature: string, nodeId: string, input?: unkno
   }
   return res.json();
 }
+/** 功能线整条链一次提交的步骤：id 为函数级 id（相对路径#函数名），file 为相对源码根路径 */
+export interface ChainStepSpec { id: string; func: string; file: string; }
+/** POST /api/chain-exec：整条链按 detail/函数级步骤逐个真实执行，上一步出参自动作为下一步入参 */
+export async function chainExec(feature: string, steps: ChainStepSpec[], input?: unknown, projectDir?: string | null): Promise<TraceExecOut> {
+  const q = projectDir ? '?project_dir=' + encodeURIComponent(projectDir) : '';
+  const res = await fetch(API_BASE + '/api/chain-exec' + q, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ feature, steps, input_value: input === '' || input === undefined ? undefined : input }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json() as { error?: string }).error || ''; } catch { /* ignore */ }
+    throw new Error(msg || `design-canvas chain-exec ${res.status} ${res.statusText}`);
+  }
+  const d = await res.json() as TraceExecOut;
+  return d;
+}
 /** GET /api/function-example：按函数签名生成示例入参（不执行），免得点位手工拼 JSON */
 export async function getFunctionExample(feature: string, nodeId: string, projectDir?: string | null): Promise<{
   preview: string; example: Record<string, unknown>; params: Array<{ name: string; type?: string }>;

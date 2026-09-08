@@ -1812,6 +1812,24 @@ button { font-family: inherit; }
 .fl-pt-sig { font-size: 11px; color: #6ea8dc; }
 .fl-pt-ctl { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .fl-in { background:#0d1426; color:#e6eeff; border:1px solid #22345e; border-radius:8px; padding:6px 10px; font-size:12px; flex:1; min-width:160px; }
+.fl-chain-in { background:#0d1426; color:#e6eeff; border:1px solid #22345e; border-radius:8px; padding:6px 10px; font-size:12px; width:220px; }
+.fl-chainbtn { border:none; background:linear-gradient(135deg,#2f5bff,#8b5cf6); color:#fff; border-radius:8px; padding:6px 14px; font-size:12px; cursor:pointer; font-weight:600; }
+.fl-chainbtn:disabled { opacity:.5; cursor:default; }
+.fl-chainbtn:hover:not(:disabled) { filter:brightness(1.1); }
+.fl-chain { margin-top:22px; border-top:1px dashed #22345e; padding-top:16px; }
+/* pretty_io：入参/出参可读阅读器（JSON→字段行） */
+.pio-row { display:flex; align-items:flex-start; gap:10px; padding:6px 4px; border-bottom:1px solid rgba(255,255,255,.04); }
+.pio-row:last-child { border-bottom:none; }
+.pio-key { flex:none; min-width:110px; color:#93c5fd; font-size:12px; padding-top:2px; }
+.pio-val { flex:1; display:flex; align-items:flex-start; flex-wrap:wrap; gap:6px; }
+.pio-str { color:#d4e6ff; font-family:ui-monospace,Consolas,monospace; font-size:12px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pio-num { color:#7ee7b6; font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+.pio-bool { color:#c4b5fd; font-family:ui-monospace,Consolas,monospace; font-size:12px; padding:0 6px; border:1px solid rgba(196,181,253,.3); border-radius:6px; }
+.pio-null { color:#5d74a3; font-size:12px; font-style:italic; }
+.pio-fold { margin:2px 0; }
+.pio-fold summary { cursor:pointer; color:#6ea8dc; font-size:12px; user-select:none; }
+.pio-fold-body { margin-top:6px; padding:6px 10px; background:rgba(0,0,0,.18); border-radius:8px; }
+.pio-item { padding:2px 0; }
 .fl-runbtn { border:none; background:#2f5bff; color:#fff; border-radius:8px; padding:6px 12px; font-size:12px; cursor:pointer; }
 .fl-runbtn:hover { background:#3d6bff; }
 .fl-pt-out { flex: 1 1 100%; min-width: 100%; }
